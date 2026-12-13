@@ -50,7 +50,7 @@ This file is an index. Read only the entries your task needs.
 | Package instances and inheritance | `docs/repository.md` § Package Identity Modes, § Package Inheritance |
 | Skip files or subtrees in directory targets | `docs/repository.md` § Unified exclusions |
 | Sync only part of a JSON/YAML/TOML/plist/XML settings file | `references/noise-filtering.md` |
-| `render`, `capture`, `editor`, `compare` fields; writing a custom Render/Capture command, including showing a non-fatal `dotman-warning:` note | `docs/repository.md` § Projection and Editor configuration, § Custom Render and Capture commands |
+| `render`, `capture`, `editor`, `compare` fields; writing a custom Render/Capture command, including a non-fatal `dotman-warning:` note or a `dotman-error:` failure reason | `docs/repository.md` § Projection and Editor configuration, § Custom Render and Capture commands |
 | Per-machine values with Jinja templates | `docs/templates.md` |
 | Hooks: guard (skip when unmet) vs pre (fail), elevation, hook env vars | `docs/repository.md` § Hooks And Commands |
 | Portable home paths (`__USER_HOME__`) inside file content | `docs/cli.md` § Home Path Rewrites |
