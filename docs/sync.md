@@ -511,8 +511,9 @@ the timeline).
 Preview and pre-execution failures print the entry log instead: each
 entry leads with its outcome (`ok`, `failed`, `interrupted`, `skipped`,
 `would-apply` in preview, `pending` when execution never started) followed by
-its Resolution and effects. Unselected entries are omitted unless they carry
-diagnostics. JSON never includes progress.
+its Resolution and effects, then its diagnostics, warnings led by `warning:` as
+in the Deck. Unselected entries are omitted unless they carry diagnostics. JSON
+never includes progress.
 
 Aborting the Deck prints only `:: aborted — no changes made`: nothing ran, and
 the entries would only echo the dismissed rows as `pending`. `--report` and JSON
@@ -523,6 +524,13 @@ else stdout. Command output is untrusted and may contain managed content, so
 this line appears only in human output; JSON diagnostics and `stages` keep typed
 evidence (action, scope, exit status). Guard skip reasons (exit 100) are the
 exception: they are the Guard's declared explanation and appear in both.
+
+Render, Capture and comparison commands keep their stderr private too. A line
+that starts with `dotman-warning:` in a run that exits 0 is the command's
+declared note, so it appears in both: a `projection-warning` warning on the
+unit. A unit that is directly in sync but warns is listed like any unit with a
+warning, and its row opens the Deck in an interactive run. Each warning appears
+once per unit, even when the command runs again for a Proposal.
 
 ### Both-policy reconciliation
 

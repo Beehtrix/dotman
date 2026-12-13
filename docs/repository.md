@@ -355,7 +355,24 @@ the projected file to stdout.
   share scratch files with it.
 - Dotman owns managed-path access, including privileged reads. Projections
   neither inherit default command elevation nor accept elevation configuration.
-- Only exit `0` produces a valid result; all non-zero exits are failures.
+- Only exit `0` produces a valid result; all non-zero exits are failures. A
+  failure shows only the exit status: stderr can carry file content or private
+  staging paths, so Dotman never shows it.
+- To tell the user something without failing, print a line that starts with
+  `dotman-warning:` to stderr and exit `0`. Each such line becomes a warning on
+  the target: `warning: <text>` under its entry in `push`, `pull` and `sync`
+  output and in the Command Deck, and a `projection-warning` entry in JSON
+  `diagnostics`. Other stderr, such as `gpg` status lines, stays hidden, and a
+  failed run's warnings are dropped. A warning never blocks the target; a target
+  that is in sync but warns is still listed. Dotman runs a command only when it
+  needs the projection, for example Render under `sync` only for drifted
+  targets unless `compare.repo = "render"`, so a warning appears when that run
+  happens.
+
+  ```sh
+  # Run by hand, the same line shows on the terminal.
+  printf 'dotman-warning: %s\n' "card1 has no Vulkan driver" >&2
+  ```
 - Capture of Render's output must reproduce the repository file. Otherwise,
   with the default comparison, the target never shows as in sync after a Push.
 

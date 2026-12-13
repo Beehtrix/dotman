@@ -663,6 +663,33 @@ def build_repo_hook_env(
     return env
 
 
+PROJECTION_WARNING_MARKER = "dotman-warning:"
+
+
+@dataclass(frozen=True)
+class ProjectedView:
+    """One projected view; ``content`` None is Missing, never empty bytes."""
+
+    content: bytes | None
+    # The provider's own notes for the user: the text after each stderr line
+    # that starts with PROJECTION_WARNING_MARKER on a successful run.
+    warnings: tuple[str, ...] = ()
+
+
+def _marked_lines(stderr: bytes, marker: str) -> tuple[str, ...]:
+    """The distinct texts a provider addressed to the user, in order.
+
+    Only lines that start with ``marker`` are published; other stderr may hold
+    payload bytes or private staging paths and never leaves the run.
+    """
+    texts = (
+        line[len(marker):].strip()
+        for line in stderr.decode("utf-8", errors="replace").splitlines()
+        if line.startswith(marker)
+    )
+    return tuple(dict.fromkeys(text for text in texts if text))
+
+
 def project_file_view(
     command_runtime: CommandRuntime,
     *,
@@ -673,8 +700,8 @@ def project_file_view(
     view: str,
     repo_side: bool,
     repository_is_proposal: bool,
-) -> bytes | None:
-    """Project one view from frozen evidence; None is Missing, never empty bytes.
+) -> ProjectedView:
+    """Project one view from frozen evidence.
 
     ``repository`` and ``live`` are the Observation-time bytes that decide raw
     views and Missing. Command providers read endpoints at their real paths so
@@ -685,23 +712,23 @@ def project_file_view(
     """
     source = repository if repo_side else live
     if source is None or view == "raw":
-        return source
+        return ProjectedView(source)
     command = view
     if view == "render":
         if metadata.render_command is None:
-            return repository
+            return ProjectedView(repository)
         if metadata.render_command == "jinja":
             if repository is None:
-                return None
-            return render_template_file(
+                return ProjectedView(None)
+            return ProjectedView(render_template_file(
                 metadata.repo_path,
                 context,
                 source_bytes=repository,
-            )[0]
+            )[0])
         command = metadata.render_command
     elif view == "capture":
         if metadata.capture_command is None:
-            return live
+            return ProjectedView(live)
         if metadata.capture_command == BUILTIN_PATCH_CAPTURE:
             raise ValueError("patch Capture is not a comparison view")
         command = metadata.capture_command
@@ -753,7 +780,8 @@ def project_file_view(
         if result.exit_code:
             # Provider output can contain payload bytes and private staging paths;
             # public diagnostics retain only the operation and exit evidence.
+            # Warnings from a failed run are dropped too: they could read as its cause.
             raise ValueError(
                 f"comparison projection failed for {metadata.repo_path} with exit {result.exit_code}"
             )
-        return result.stdout
+        return ProjectedView(result.stdout, _marked_lines(result.stderr, PROJECTION_WARNING_MARKER))

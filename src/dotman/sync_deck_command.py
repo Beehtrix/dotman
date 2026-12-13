@@ -46,7 +46,7 @@ def row_diagnostics(row):
         return ()
     return row.diagnostics if isinstance(row, AuxiliaryRow) else (
         *row.observation.diagnostics, *row.diagnostics,
-        *(row.proposal.checkpoint_warnings if row.proposal else ()),
+        *(row.proposal.warnings if row.proposal else ()),
     )
 
 
@@ -325,7 +325,12 @@ class SyncDeckCommandRunner:
                 return None
             # A no-op offers no Approval, so "unselected" would misreport a user choice.
             lead = outcome if selected or diagnostics or outcome == "noop" else "unselected"
-            messages = [terminal_safe_text(item["message"]) for item in diagnostics if item["message"] not in timeline_errors]
+            # Warnings carry their term, as in the Deck, so a note never reads as a failure.
+            messages = [
+                f"{term('warning')}: {terminal_safe_text(item['message'])}"
+                if item.get("severity") == "warning" else terminal_safe_text(item["message"])
+                for item in diagnostics if item["message"] not in timeline_errors
+            ]
             if recap and not messages and outcome == "skipped":
                 skipped_count += 1
                 return None
@@ -546,7 +551,7 @@ def sync_document(args, session, result, *, diagnostic=None) -> dict:
         outcome = outcomes.get(identity)
         unit_diagnostics = outcome.diagnostics if outcome else (
             *observation.diagnostics, *(row.diagnostics if row else ()),
-            *(proposal.checkpoint_warnings if proposal else ()),
+            *(proposal.warnings if proposal else ()),
         )
         # Clean in-sync units have nothing to approve; listing them buries actionable
         # units and bloats output on large scopes, so only their count is reported.

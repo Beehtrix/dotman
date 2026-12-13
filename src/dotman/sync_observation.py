@@ -51,6 +51,14 @@ class Diagnostic:
         return terminal_safe_text(self.message)
 
 
+PROJECTION_WARNING = "projection-warning"
+
+
+def projection_warnings(texts) -> tuple[Diagnostic, ...]:
+    """A provider's notes for the user as non-blocking target warnings, each text once."""
+    return tuple(Diagnostic(PROJECTION_WARNING, text, "warning") for text in dict.fromkeys(texts))
+
+
 @dataclass(frozen=True)
 class BaseEvidence:
     status: Literal["usable", "unavailable", "not-applicable"]
@@ -238,6 +246,7 @@ def _observe_file(
         repository_path=metadata.repo_path,
         live_path=metadata.live_path,
     )
+    warnings: list[str] = []
     try:
         repository, _link, repository_mode = _read_endpoint(metadata.repo_path, repository=True, directory_child=identity.child_path is not None, repository_root=item.repo.root)
         if identity.child_path is not None and isinstance(repository, FilePresent):
@@ -260,7 +269,7 @@ def _observe_file(
         else:
 
             def projected(view: str, *, repo_side: bool) -> FileState:
-                content = projection.project_file_view(
+                projected_view = projection.project_file_view(
                     context.projection.command_runtime,
                     metadata=metadata,
                     context=item.package_context.context,
@@ -272,6 +281,8 @@ def _observe_file(
                     repo_side=repo_side,
                     repository_is_proposal=False,
                 )
+                warnings.extend(projected_view.warnings)
+                content = projected_view.content
                 return Missing() if content is None else (
                     DirectoryChildPresent(content, (repository if repo_side else live).executable)
                     if identity.child_path is not None else FilePresent(content)
@@ -305,10 +316,15 @@ def _observe_file(
             else "drifted",
             comparison_repository=compared_repo,
             comparison_live=compared_live,
+            diagnostics=projection_warnings(warnings),
         )
     except (OSError, ValueError, SyncBaseStoreError) as exc:
+        # Warnings from projections that succeeded before the failure still stand.
         return replace(
-            observation, diagnostics=(Diagnostic(exc.code if isinstance(exc, SyncPathError) else "observation-failed", str(exc)),)
+            observation, diagnostics=(
+                Diagnostic(exc.code if isinstance(exc, SyncPathError) else "observation-failed", str(exc)),
+                *projection_warnings(warnings),
+            )
         )
 
 

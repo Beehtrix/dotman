@@ -361,7 +361,9 @@ otherwise **Use repository** is the visible fallback and Merge is unavailable.
   `base.acknowledged` reports successful real-operation persistence independently
   of the unit's completion result. Diagnostics include `code`, `message`, and
   `severity` (`warning` or `error`). Checkpoint-only warnings do not turn completed
-  required effects into execution failures.
+  required effects into execution failures. A `projection-warning` carries a
+  Render, Capture or comparison command's own note: a stderr line starting with
+  `dotman-warning:` from a run that exited 0.
   Units directly in sync without diagnostics are omitted from `sync_units` and
   `scope`; `summary.in_sync_units` counts them, and human output shows the count
   as `in-sync: N` on the final summary line. `summary.guard_skipped_scopes`
