@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
 
 import pytest
 
+from dotman import sync_deck
 from dotman.cli import main
-from tests.engine.test_sync_session import make_engine
+from dotman.sync_base_store import FilePresent
+from dotman.sync_deck import CommandDeck, SyncDeckApp
+from dotman.sync_session import EditProposal, PrepareProposalReview, SetResolutionIntent
+from tests.engine.test_sync_session import make_engine, open_session
 
 
 def _run_cli(engine, capsys, *args: str) -> tuple[int, str, str]:
@@ -321,3 +327,249 @@ def test_proposal_only_render_warning_shown_for_both_policy_drifted_target(
         ]
     else:
         assert "warning: proposal-only warning" in out
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [["--dry-run"], [], ["--report"]],
+    ids=["dry-run", "run", "report"],
+)
+def test_no_base_skip_shows_projection_warning(
+    tmp_path, monkeypatch, capsys, extra_args
+):
+    render_cmd = (
+        "printf 'dotman-warning: no-base render note\\n' >&2; "
+        "printf 'rendered'"
+    )
+    extra = (
+        f'render = "{render_cmd}"\n'
+        "[targets.unit.compare]\n"
+        'repo = "render"\n'
+        'live = "raw"'
+    )
+    engine = make_engine(
+        tmp_path,
+        monkeypatch,
+        [("unit", "both", b"repo", b"live", extra)],
+    )
+
+    code, out, _ = _run_cli(engine, capsys, "--no-confirm", "sync", *extra_args)
+    assert code == 0
+    assert "[skipped] main:app.unit (no Base)" in out
+    assert out.count("warning: no-base render note") == 1
+    assert (tmp_path / "repo/packages/app/unit").read_bytes() == b"repo"
+    assert (tmp_path / "live/unit").read_bytes() == b"live"
+
+
+def test_reused_validated_patch_candidate_keeps_render_warning(tmp_path, monkeypatch):
+    render_cmd = (
+        'grep -q line2 \\"$DOTMAN_REPO_PATH\\" '
+        "&& printf 'dotman-warning: candidate-only warning\\n' >&2; "
+        'cat \\"$DOTMAN_REPO_PATH\\"'
+    )
+    extra = (
+        f'render = "{render_cmd}"\n'
+        'capture = "patch"\n'
+        'editor = { run = "printf \'line1\\nline2\\n\' > \\"$DOTMAN_SOURCE\\"", io = "pipe" }\n'
+        "[targets.unit.compare]\n"
+        'repo = "render"\n'
+        'live = "raw"'
+    )
+    engine = make_engine(
+        tmp_path,
+        monkeypatch,
+        [("unit", "both", b"line1\n", b"line1\nline2\n", extra)],
+    )
+
+    with open_session(engine, preview=True) as session:
+        row = session.view.rows[0]
+        assert not [
+            d for d in row.observation.diagnostics if d.code == "projection-warning"
+        ]
+
+        # Capture patches repo to line1\nline2\n and validates via Render, which warns.
+        session.dispatch(
+            SetResolutionIntent(
+                session.view.session_id, session.view.revision, row.row_id, "use-live"
+            )
+        )
+        reviewed = session.dispatch(
+            PrepareProposalReview(
+                session.view.session_id, session.view.revision, row.row_id
+            )
+        )
+        assert [
+            (d.code, d.message, d.severity)
+            for d in reviewed.view.rows[0].proposal.warnings
+            if d.code == "projection-warning"
+        ] == [("projection-warning", "candidate-only warning", "warning")]
+
+        # Switch away and edit back to the same candidate bytes so the Proposal reuses
+        # the validated candidate without capturing again.
+        session.dispatch(
+            SetResolutionIntent(
+                session.view.session_id,
+                session.view.revision,
+                row.row_id,
+                "use-repository",
+            )
+        )
+        edited = session.dispatch(
+            EditProposal(session.view.session_id, session.view.revision, row.row_id)
+        )
+        assert edited.result.status == "saved"
+        proposal = edited.view.rows[0].proposal
+        assert proposal.repository == FilePresent(b"line1\nline2\n")
+        assert [
+            (d.code, d.message, d.severity)
+            for d in proposal.warnings
+            if d.code == "projection-warning"
+        ] == [("projection-warning", "candidate-only warning", "warning")]
+
+
+def test_interactive_in_sync_warning_opens_command_deck(tmp_path, monkeypatch, capsys):
+    render_cmd = (
+        "printf 'dotman-warning: in-sync deck note\\n' >&2; "
+        "printf 'rendered'"
+    )
+    engine = make_engine(
+        tmp_path,
+        monkeypatch,
+        [("unit", "push-only", b"repo", b"rendered", f'render = "{render_cmd}"')],
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    opened: list[list[str]] = []
+
+    def fake_deck(session, *, use_color):
+        opened.append([row.row_id for row in session.view.rows])
+        return True
+
+    monkeypatch.setattr(sync_deck, "run_command_deck", fake_deck)
+
+    code, _, _ = _run_cli(engine, capsys, "sync")
+    assert code == 0
+    assert opened == [["main:app.unit"]]
+
+
+def _detail_facts(app: SyncDeckApp) -> list[str]:
+    body = app.query_one("#detail-body")
+    return [
+        " ".join(body.render_line(y).text.rstrip().split())
+        for y in range(body.size.height)
+    ]
+
+
+def test_command_deck_shows_observation_and_proposal_only_warnings(
+    tmp_path, monkeypatch, capsys
+):
+    obs_render = (
+        "printf 'dotman-warning: observation deck note\\n' >&2; "
+        "printf 'rendered'"
+    )
+    obs_engine = make_engine(
+        tmp_path / "obs",
+        monkeypatch,
+        [("unit", "push-only", b"repo", b"rendered", f'render = "{obs_render}"')],
+    )
+    with obs_engine.open_sync_session(
+        obs_engine.resolve_sync_scope([]), preview=True
+    ) as session:
+        app = SyncDeckApp(CommandDeck(session, use_color=False))
+
+        async def check_obs():
+            async with app.run_test(size=(100, 24)):
+                assert "warning: observation deck note" in _detail_facts(app)
+
+        asyncio.run(asyncio.wait_for(check_obs(), timeout=5))
+
+    prop_render = (
+        "printf 'dotman-warning: proposal deck note\\n' >&2; "
+        'cat \\"$DOTMAN_REPO_PATH\\"'
+    )
+    prop_engine = make_engine(
+        tmp_path / "prop",
+        monkeypatch,
+        [("unit", "both", b"initial", b"initial", f'render = "{prop_render}"')],
+    )
+    code, _, _ = _run_cli(prop_engine, capsys, "--no-confirm", "sync")
+    assert code == 0
+    (tmp_path / "prop/repo/packages/app/unit").write_bytes(b"updated-repo")
+
+    with prop_engine.open_sync_session(
+        prop_engine.resolve_sync_scope([]), preview=True
+    ) as session:
+        assert not [
+            d
+            for d in session.view.rows[0].observation.diagnostics
+            if d.code == "projection-warning"
+        ]
+        deck = CommandDeck(session, use_color=False)
+        deck.open_review()
+        assert "warning: proposal deck note" in deck.review_text()
+        deck.back()
+
+        app = SyncDeckApp(deck)
+
+        async def check_prop():
+            async with app.run_test(size=(100, 24)):
+                assert "warning: proposal deck note" in _detail_facts(app)
+
+        asyncio.run(asyncio.wait_for(check_prop(), timeout=5))
+
+
+@pytest.mark.parametrize("policy", ["pull-only", "both"])
+@pytest.mark.parametrize("json_output", [True, False])
+def test_pull_checkpoint_qualification_render_warning_deduplicated(
+    tmp_path, monkeypatch, capsys, policy, json_output
+):
+    capture_cmd = (
+        "printf 'dotman-warning: shared note\\n' >&2; "
+        "printf 'dotman-warning: capture-only note\\n' >&2; "
+        "printf 'captured'"
+    )
+    render_cmd = (
+        "printf 'dotman-warning: shared note\\n' >&2; "
+        "printf 'dotman-warning: render-checkpoint note\\n' >&2; "
+        "printf 'live'"
+    )
+    extra = f'capture = "{capture_cmd}"\nrender = "{render_cmd}"'
+    engine = make_engine(
+        tmp_path,
+        monkeypatch,
+        [("unit", policy, b"repo", b"live", extra)],
+    )
+    args = ["--no-confirm", "pull"]
+    if json_output:
+        args.insert(0, "--json")
+
+    code, out, _ = _run_cli(engine, capsys, *args)
+    assert code == 0
+    assert (tmp_path / "repo/packages/app/unit").read_bytes() == b"captured"
+
+    if json_output:
+        payload = json.loads(out)
+        assert payload["status"] == "completed"
+        warnings = _projection_warnings(payload["sync_units"][0])
+        assert warnings == [
+            {
+                "code": "projection-warning",
+                "message": "shared note",
+                "severity": "warning",
+            },
+            {
+                "code": "projection-warning",
+                "message": "capture-only note",
+                "severity": "warning",
+            },
+            {
+                "code": "projection-warning",
+                "message": "render-checkpoint note",
+                "severity": "warning",
+            },
+        ]
+    else:
+        assert out.count("warning: shared note") == 1
+        assert out.count("warning: capture-only note") == 1
+        assert out.count("warning: render-checkpoint note") == 1
