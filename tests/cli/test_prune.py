@@ -631,7 +631,6 @@ def test_an_unlistable_state_folder_fails_prune_without_a_traceback(tmp_path, mo
 
 
 @requires_permissions
-@pytest.mark.xfail(reason="#384: older doctor checks crash on an unreadable state folder first", raises=PermissionError, strict=True)
 @pytest.mark.parametrize("unreadable", ["repos", "candidate"])
 def test_doctor_reports_an_unlistable_state_folder_as_a_failed_check(tmp_path, monkeypatch, unreadable):
     engine = fixture_engine(tmp_path, monkeypatch)

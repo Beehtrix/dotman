@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -329,18 +330,23 @@ def _read_configured_package_entries_for_doctor(
 def _collect_orphan_package_entry_issues(
     context: TrackedStateContext,
 ) -> tuple[list[TrackedPackageEntryIssue], list[DoctorCheck]]:
-    state_root = context.state_root / "repos"
-    if not state_root.exists():
+    # A folder this cannot list or enter is skipped: the orphan folder check
+    # reports it as `cannot list repo folders`, and a crash here would hide that.
+    # The os.path checks read a path they cannot stat as absent; pathlib's raise
+    # on permission errors before Python 3.14.
+    try:
+        entries = sorted(context.state_root.joinpath("repos").iterdir())
+    except OSError:
         return [], []
 
     configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
     orphan_issues: list[TrackedPackageEntryIssue] = []
     checks: list[DoctorCheck] = []
-    for state_dir in sorted(path for path in state_root.iterdir() if path.is_dir()):
+    for state_dir in (path for path in entries if os.path.isdir(path)):
         if state_dir.name in configured_state_keys:
             continue
         state_path = state_dir / "tracked-packages.toml"
-        if not state_path.exists():
+        if not os.path.exists(state_path):
             continue
         try:
             bindings = read_tracked_package_entries_file(state_path)
