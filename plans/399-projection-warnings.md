@@ -77,9 +77,13 @@ Part 3: dotfiles script, its test and `docs/render-gpu.md`.
 - [x] Part 1 layer B
 - [x] Part 1 docs + skill (full suite green; isolated probe showed push, pull,
   sync, JSON, in-sync, gpg chatter hidden, failed run hides its marker)
-- [ ] Part 1 tests (test agent) and review
-- [ ] Part 2
-- [ ] Part 3
+- [x] Part 1 tests (test agent) and review (Gemini Carbon). Review found two
+  bugs, fixed in 8559af8 (no-Base skip hid a unit's diagnostics) and 2cc1019
+  (patch validation Render warnings lost from the Render cache); its two test
+  gaps (Deck, checkpoint qualification) are covered in 895943d.
+- [ ] Part 2: on the stacked branch feat/projection-error-reasons.
+- [x] Part 3: dotfiles branch feat/gpu-dotman-markers (1fd42397), to merge
+  once a dotman with Parts 1-2 is installed.
 
 ## Surprises & Discoveries
 
@@ -92,6 +96,15 @@ Part 3: dotfiles script, its test and `docs/render-gpu.md`.
   excluded from that check.
 - Four session paths read the Capture cache directly; they now go through
   `_captured`, since the cache holds (payload, warnings).
+- An in-sync unit gets a never-included "diagnostic" row only to show its
+  warnings, so "unincluded row" alone no longer withholds Base reclamation;
+  only unincluded drift rows do.
+- With `--no-confirm`, a unit skipped for lacking a Sync Base has the skip line
+  as its only human entry; any diagnostic it carried (warnings included) was
+  never printed before 8559af8.
+- `tests/cli/test_prune.py::test_doctor_reports_an_unlistable_state_folder_as_a_failed_check[candidate]`
+  fails on Python 3.14 (its strict xfail expects PermissionError, #384) and
+  passes as xfail on 3.13; unrelated to this work.
 
 ## Decisions
 
