@@ -1746,11 +1746,12 @@ class ProposalSession:
         return units, diagnostics, steps
 
     def _reclaim_obsolete_bases(self, stores: Callable[[str], SyncBaseStore]) -> tuple[Diagnostic, ...]:
-        # Any unincluded or diagnosed row withholds its whole directory's proof. A
-        # provider's warning is a note about its output, not a gap in the evidence.
+        # Any unincluded drift or diagnosed row withholds its whole directory's
+        # proof. A provider's warning is a note about its output, not a gap in the
+        # evidence; an in-sync unit gets a never-included row just to show one.
         withheld = {
             replace(row.observation.identity, child_path=None) for row in self.view.rows
-            if isinstance(row, SessionRow) and (not row.included or row.diagnostics or any(
+            if isinstance(row, SessionRow) and (row.kind == "drift" and not row.included or row.diagnostics or any(
                 item.code != PROJECTION_WARNING for item in row.observation.diagnostics))
         }
         keys_by_store = {}
