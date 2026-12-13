@@ -1566,9 +1566,8 @@ class ProposalSession:
                         observation, metadata=metadata, context=item.package_context.context,
                         command_runtime=self._context.projection.command_runtime,
                         reuse_comparison=preimages == self._editor_preimages.get(observation.identity, {}),
-                        # The Capture result carries the validation Render's warnings.
-                        validated_render=lambda candidate, outcome: self._renders.__setitem__(
-                            (observation.identity, candidate), (outcome, ())),
+                        validated_render=lambda candidate, outcome, warnings: self._renders.__setitem__(
+                            (observation.identity, candidate), (outcome, warnings)),
                     )
             except (KeyboardInterrupt, InterruptedError, CaptureError):
                 raise

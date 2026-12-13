@@ -16,7 +16,7 @@ def capture_observation(
     context: dict,
     command_runtime: CommandRuntime,
     reuse_comparison: bool = True,
-    validated_render: Callable[[SyncBasePayload, SyncBasePayload], None] | None = None,
+    validated_render: Callable[[SyncBasePayload, SyncBasePayload, tuple[str, ...]], None] | None = None,
 ) -> tuple[SyncBasePayload, tuple[str, ...]]:
     """The captured repository payload and the warnings its provider runs declared."""
     if isinstance(observation.live, Missing):
@@ -66,7 +66,7 @@ def capture_observation(
             outcome = (DirectoryChildPresent(observation.comparison_live.content, payload.executable)
                        if isinstance(payload, DirectoryChildPresent)
                        else FilePresent(observation.comparison_live.content))
-            validated_render(payload, outcome)
+            validated_render(payload, outcome, validation.warnings)
         return payload, validation.warnings
     captured = project(repository, "capture", repo_side=False, repository_is_proposal=False)
     return Missing() if captured.content is None else (
