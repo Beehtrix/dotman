@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Projection warnings and failure reasons (#399)
@@ -81,7 +81,8 @@ Part 3: dotfiles script, its test and `docs/render-gpu.md`.
   bugs, fixed in 8559af8 (no-Base skip hid a unit's diagnostics) and 2cc1019
   (patch validation Render warnings lost from the Render cache); its two test
   gaps (Deck, checkpoint qualification) are covered in 895943d.
-- [ ] Part 2: on the stacked branch feat/projection-error-reasons.
+- [x] Part 2: feature, tests, and review (Gemini Carbon: no production bugs;
+  its test gaps, Proposal-time failures and escaping, are covered).
 - [x] Part 3: dotfiles branch feat/gpu-dotman-markers (1fd42397), to merge
   once a dotman with Parts 1-2 is installed.
 
@@ -118,4 +119,12 @@ Part 3: dotfiles script, its test and `docs/render-gpu.md`.
 
 ## Outcomes & Retrospective
 
-(pending)
+- Projection commands publish `dotman-warning:` notes (exit 0) and
+  `dotman-error:` reasons (non-zero exit); all other stderr stays private. The
+  decision and rejected alternatives live in
+  `docs/adr/0010-projection-commands-publish-only-marked-stderr-lines.md`; the
+  contract lives in `docs/repository.md`, `docs/sync.md` and `docs/cli.md`.
+- Independent tests caught a real bug the implementer missed (warned in-sync
+  rows withheld Base reclamation through `included=False`), and review found
+  two more paths that dropped warnings. Every path that runs a provider needed
+  its own guard; the caches made "where does this warning live" the hard part.
