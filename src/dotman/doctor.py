@@ -14,11 +14,13 @@ from dotman.prune import PruneError, orphan_local_override_folders, orphan_state
 from dotman.repository import Repository
 from dotman.tracking import (
     TRACKED_PACKAGES_FILE_NAME,
+    RepoFoldersListError,
     TrackedPackagesFileError,
     TrackedStateContext,
     UnreadableTrackedPackagesFileError,
     get_repository,
     list_invalid_explicit_package_entries,
+    orphan_state_dirs,
     read_tracked_package_entries_file,
     sorted_tracked_package_entry_issues,
 )
@@ -274,7 +276,7 @@ def _doctor_repo_checks(repo: Any) -> list[DoctorCheck]:
                 detail=f"state path cannot be checked: {exc.strerror or exc}",
                 path=state_dir,
                 repo_name=repo.config.name,
-                hint=f"Fix the permissions of {state_dir} and the folders above it.",
+                hint=f"Fix the filesystem path or permissions of {state_dir} and the folders above it.",
             )
         )
         return checks
@@ -351,20 +353,15 @@ def _collect_orphan_package_entry_issues(
     context: TrackedStateContext,
 ) -> tuple[list[TrackedPackageEntryIssue], list[DoctorCheck]]:
     # A folder this cannot list is skipped: the orphan folder check reports it as
-    # `cannot list repo folders`, and a crash here would hide that. os.path.isdir
-    # reads a path it cannot stat as no folder; Path.is_dir raises on a
-    # permission error before Python 3.14.
+    # `cannot list repo folders`, and a crash here would hide that.
     try:
-        entries = sorted(context.state_root.joinpath("repos").iterdir())
-    except OSError:
+        state_dirs = orphan_state_dirs(context)
+    except RepoFoldersListError:
         return [], []
 
-    configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
     orphan_issues: list[TrackedPackageEntryIssue] = []
     checks: list[DoctorCheck] = []
-    for state_dir in (path for path in entries if os.path.isdir(path)):
-        if state_dir.name in configured_state_keys:
-            continue
+    for state_dir in state_dirs:
         try:
             if TRACKED_PACKAGES_FILE_NAME not in os.listdir(state_dir):
                 continue

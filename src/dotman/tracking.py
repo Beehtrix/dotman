@@ -1042,24 +1042,29 @@ def _invalid_persisted_record(
     )
 
 
-def orphan_persisted_tracked_package_entry_records(
-    context: TrackedStateContext,
-) -> list[PersistedTrackedPackageEntryRecord]:
+def orphan_state_dirs(context: TrackedStateContext) -> list[Path]:
+    """State folders no configured repo is named for, in name order.
+
+    A link is never one, as in prune: dotman never creates one, and following
+    it could fail on a target outside dotman's state.
+    """
     repos_state_root = context.state_root / "repos"
     try:
-        # DirEntry.is_dir raises on a permission error where Path.is_dir reads it as
-        # "not a folder" from Python 3.14 on, which would skip that folder's entries.
         with os.scandir(repos_state_root) as entries:
-            state_dirs = sorted(Path(entry.path) for entry in entries if entry.is_dir())
+            state_dirs = sorted(Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False))
     except FileNotFoundError:
         return []
     except OSError as exc:
         raise RepoFoldersListError(repos_state_root, f"cannot be listed: {exc.strerror or exc}") from exc
     configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
+    return [state_dir for state_dir in state_dirs if state_dir.name not in configured_state_keys]
+
+
+def orphan_persisted_tracked_package_entry_records(
+    context: TrackedStateContext,
+) -> list[PersistedTrackedPackageEntryRecord]:
     orphan_records: list[PersistedTrackedPackageEntryRecord] = []
-    for state_dir in state_dirs:
-        if state_dir.name in configured_state_keys:
-            continue
+    for state_dir in orphan_state_dirs(context):
         for binding in read_tracked_package_entries_file(tracked_packages_file_path(state_dir)):
             orphan_records.append(
                 PersistedTrackedPackageEntryRecord(
