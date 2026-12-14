@@ -6,6 +6,8 @@ Projection stderr is private because it can carry payload bytes, such as a decry
 
 A marker keeps the contract: text leaves the run only when the command's author addressed it to the user, so dotman publishes it as written, without scrubbing. Noisy tools stay quiet, since `gpg --decrypt` prints `gpg: encrypted with ...` on every success, and run by hand the marked line still shows on the terminal. A failed run's warnings are dropped so that a note printed before the failure never reads as its cause.
 
+A failing command explains itself the same way: each stderr line that starts with `dotman-error:` in a run that exits non-zero ends the failure message, which otherwise shows only the exit status. The two markers never cross over: `dotman-error:` lines in a successful run are ignored, and `dotman-warning:` lines in a failed run are dropped.
+
 Rejected:
 
 - Publishing all stderr of a successful run. It breaks the private contract and turns every gpg-backed target into a warning on every run.

@@ -664,6 +664,7 @@ def build_repo_hook_env(
 
 
 PROJECTION_WARNING_MARKER = "dotman-warning:"
+PROJECTION_ERROR_MARKER = "dotman-error:"
 
 
 @dataclass(frozen=True)
@@ -779,9 +780,12 @@ def project_file_view(
         raise_for_command_interruption(result)
         if result.exit_code:
             # Provider output can contain payload bytes and private staging paths;
-            # public diagnostics retain only the operation and exit evidence.
-            # Warnings from a failed run are dropped too: they could read as its cause.
+            # public diagnostics retain only the operation, the exit evidence and
+            # the reasons the provider declared. Warnings from a failed run are
+            # dropped: they could read as its cause.
+            reasons = _marked_lines(result.stderr, PROJECTION_ERROR_MARKER)
             raise ValueError(
                 f"comparison projection failed for {metadata.repo_path} with exit {result.exit_code}"
+                + (f": {'; '.join(reasons)}" if reasons else "")
             )
         return ProjectedView(result.stdout, _marked_lines(result.stderr, PROJECTION_WARNING_MARKER))

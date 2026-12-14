@@ -528,7 +528,8 @@ exception: they are the Guard's declared explanation and appear in both.
 Render, Capture and comparison commands keep their stderr private too. A line
 that starts with `dotman-warning:` in a run that exits 0 is the command's
 declared note, so it appears in both: a `projection-warning` warning on the
-unit. A unit that is directly in sync but warns is listed like any unit with a
+unit. Likewise, a line that starts with `dotman-error:` in a run that exits
+non-zero is the command's declared reason and ends its failure message. A unit that is directly in sync but warns is listed like any unit with a
 warning, and its row opens the Deck in an interactive run. Each warning appears
 once per unit, even when the command runs again for a Proposal.
 
