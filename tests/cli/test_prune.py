@@ -673,3 +673,119 @@ def test_doctor_reports_an_unreadable_orphan_local_override_folder_without_readi
         gone.chmod(0o700)
 
     assert set(checks) == {("orphan_local_override_dir", gone)}
+
+
+@requires_permissions
+def test_doctor_reports_unreadable_state_repos_as_failed_checks(tmp_path, monkeypatch, capsys):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    tracked_file = main_state / "tracked-packages.toml"
+    state_repos().chmod(0o000)
+    try:
+        code = run(engine, "doctor", json_output=True)
+    finally:
+        state_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    repo_checks = {
+        check["key"]: check
+        for check in payload["checks"]
+        if check["repo_name"] == "main" and check["key"] in ("state_dir", "tracked_packages_file")
+    }
+    assert set(repo_checks) == {"state_dir", "tracked_packages_file"}
+    assert repo_checks["state_dir"]["status"] == "failed"
+    assert repo_checks["state_dir"]["path"] == str(main_state)
+    assert repo_checks["state_dir"]["detail"].startswith("state path cannot be checked:")
+    assert repo_checks["tracked_packages_file"]["status"] == "failed"
+    assert repo_checks["tracked_packages_file"]["path"] == str(tracked_file)
+    assert repo_checks["tracked_packages_file"]["detail"].startswith("tracked packages file cannot be read:")
+
+
+@requires_permissions
+@pytest.mark.parametrize(
+    "argv",
+    [("list", "tracked"), ("--no-confirm", "push", "--dry-run")],
+    ids=["list-tracked", "push-dry-run"],
+)
+def test_commands_reading_tracked_packages_fail_cleanly_when_state_repos_is_unreadable(
+    tmp_path, monkeypatch, capsys, argv
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    tracked_file = state_repos() / "main" / "tracked-packages.toml"
+    state_repos().chmod(0o000)
+    try:
+        code = run(engine, *argv)
+    finally:
+        state_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(tracked_file) in captured.err
+    assert "cannot be read:" in captured.err
+    if argv == ("list", "tracked"):
+        assert captured.out == ""
+
+
+@requires_permissions
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("doctor",)], ids=["list-tracked", "doctor"])
+def test_repo_commands_fail_cleanly_when_local_override_folder_is_unreadable(
+    tmp_path, monkeypatch, capsys, argv
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    local_override = make_dir(config_repos() / "main", "local.toml") / "local.toml"
+    local_override.write_text('[vars]\nmarker = "present"\n', encoding="utf-8")
+    config_repos().chmod(0o000)
+    try:
+        code = run(engine, *argv)
+    finally:
+        config_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert str(local_override) in captured.err
+    assert "cannot be read:" in captured.err
+
+
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("doctor",)], ids=["list-tracked", "doctor"])
+def test_missing_local_override_still_means_no_overrides(tmp_path, monkeypatch, capsys, argv):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    assert not (config_repos() / "main" / "local.toml").exists()
+
+    code = run(engine, *argv)
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("remove", ["state_dir", "tracked_file"])
+def test_missing_state_folder_or_tracked_file_still_means_not_written_yet(
+    tmp_path, monkeypatch, capsys, remove
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    if remove == "state_dir":
+        shutil.rmtree(main_state)
+    else:
+        (main_state / "tracked-packages.toml").unlink()
+
+    doctor_code, doctor_payload = run_json(engine, capsys, "doctor")
+    assert doctor_code == 0
+    assert doctor_payload["ok"] is True
+    repo_checks = {
+        check["key"]: check
+        for check in doctor_payload["checks"]
+        if check["repo_name"] == "main" and check["key"] in ("state_dir", "tracked_packages_file")
+    }
+    assert repo_checks["state_dir"]["status"] == "ok"
+    assert repo_checks["tracked_packages_file"]["status"] == "ok"
+
+    list_code, list_payload = run_json(engine, capsys, "list", "tracked")
+    assert list_code == 0
+    assert list_payload["packages"] == []
