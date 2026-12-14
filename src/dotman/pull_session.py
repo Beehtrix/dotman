@@ -4,7 +4,7 @@ from dataclasses import replace
 from dotman.interaction_policy import no_confirm_enabled
 from dotman.sync_observation import observe_scope
 from dotman.sync_session import (
-    ProposalSession, SessionRow, AdditionalRow, Proposal, AuxiliaryRow,
+    ProposalSession, SessionRow, AdditionalRow, Proposal, AuxiliaryRow, with_projection_warnings,
 )
 from dotman.sync_publication import HookActivation
 from dotman.sync_repository_apply import RepositoryApplyUnit, execute_repository_apply
@@ -30,8 +30,8 @@ class PullSession(ProposalSession):
     def _materialize_row(self, row):
         observation = row.observation
         edited = self._edited_outcomes.get(row.row_id)
-        repository = edited[0] if edited else self._capture(observation)
-        return self._finalize_proposal(observation, Proposal(
+        repository, warnings = (edited[0], ()) if edited else self._capture(observation)
+        return self._finalize_proposal(observation, with_projection_warnings(observation, Proposal(
             repository, observation.live,
             repository if repository != observation.repository else None,
             (), intent="editor" if edited else "use-live",
@@ -39,7 +39,7 @@ class PullSession(ProposalSession):
             reconciliation="edited repository outcome" if edited else "captured repository outcome",
             generation=edited[1] if edited else self._next_generation(row.row_id),
             additional_changes=self._row_additional(row),
-        ))
+        ), warnings))
 
     def _publish(self, stores):
         selected = tuple(row for row in self.view.rows

@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from dotman.capture import BUILTIN_PATCH_CAPTURE, CaptureError, apply_review_patch
 from dotman.command_runtime import CommandRuntime
-from dotman.projection import TargetMetadata, project_file_view
+from dotman.projection import ProjectedView, TargetMetadata, project_file_view
 from dotman.sync_base_store import FilePresent, Missing, DirectoryChildPresent, SyncBasePayload
 from dotman.sync_observation import Observation
 
@@ -16,10 +16,11 @@ def capture_observation(
     context: dict,
     command_runtime: CommandRuntime,
     reuse_comparison: bool = True,
-    validated_render: Callable[[SyncBasePayload, SyncBasePayload], None] | None = None,
-) -> SyncBasePayload:
+    validated_render: Callable[[SyncBasePayload, SyncBasePayload, tuple[str, ...]], None] | None = None,
+) -> tuple[SyncBasePayload, tuple[str, ...]]:
+    """The captured repository payload and the warnings its provider runs declared."""
     if isinstance(observation.live, Missing):
-        return Missing()
+        return Missing(), ()
     if observation.live is None or observation.repository is None:
         raise ValueError("Capture requires frozen endpoints")
     # A configured Capture comparison already produced this exact projection
@@ -27,9 +28,10 @@ def capture_observation(
     if observation.compare_live == "capture" and reuse_comparison:
         if observation.comparison_live is None:
             raise ValueError("Capture comparison evidence is missing")
-        return observation.comparison_live
+        # Observation already reported this run's warnings.
+        return observation.comparison_live, ()
 
-    def project(repository, view, *, repo_side, repository_is_proposal):
+    def project(repository, view, *, repo_side, repository_is_proposal) -> ProjectedView:
         return project_file_view(
             command_runtime, metadata=metadata, context=context,
             repository=repository, live=observation.live.content,
@@ -53,7 +55,8 @@ def capture_observation(
             protect_template_syntax=metadata.render_command == "jinja",
             repo_path=observation.repository_path,
         )
-        if project(candidate, observation.compare_repo, repo_side=True, repository_is_proposal=True) != observation.comparison_live.content:
+        validation = project(candidate, observation.compare_repo, repo_side=True, repository_is_proposal=True)
+        if validation.content != observation.comparison_live.content:
             raise CaptureError(observation.repository_path, "captured bytes do not match the review live bytes")
         payload = (DirectoryChildPresent(candidate, observation.live.executable)
                    if isinstance(observation.live, DirectoryChildPresent) else FilePresent(candidate))
@@ -63,10 +66,10 @@ def capture_observation(
             outcome = (DirectoryChildPresent(observation.comparison_live.content, payload.executable)
                        if isinstance(payload, DirectoryChildPresent)
                        else FilePresent(observation.comparison_live.content))
-            validated_render(payload, outcome)
-        return payload
+            validated_render(payload, outcome, validation.warnings)
+        return payload, validation.warnings
     captured = project(repository, "capture", repo_side=False, repository_is_proposal=False)
-    return Missing() if captured is None else (
-        DirectoryChildPresent(captured, observation.live.executable)
-        if isinstance(observation.live, DirectoryChildPresent) else FilePresent(captured)
-    )
+    return Missing() if captured.content is None else (
+        DirectoryChildPresent(captured.content, observation.live.executable)
+        if isinstance(observation.live, DirectoryChildPresent) else FilePresent(captured.content)
+    ), captured.warnings

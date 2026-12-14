@@ -136,6 +136,55 @@ def test_obsolete_base_requires_a_later_complete_successful_real_census(tmp_path
     assert stored() is None
 
 
+def test_obsolete_base_reclaimed_when_sibling_child_warns(tmp_path, monkeypatch):
+    from dotman.sync_base_store import SyncBaseStore
+    from dotman.sync_deck_command import row_diagnostics
+
+    compare_cmd = (
+        "printf 'dotman-warning: sibling comparison note\\n' >&2; "
+        'cat \\"$DOTMAN_REPO_PATH\\"'
+    )
+    extra = (
+        "[targets.tree.path_rules.stay]\n"
+        'pattern = "stay"\n'
+        "[targets.tree.path_rules.stay.compare]\n"
+        f'repo = "{compare_cmd}"\n'
+        'live = "raw"'
+    )
+    engine = directory_engine(tmp_path, monkeypatch, extra=extra)
+    repo, live = tmp_path / "repo/packages/app/tree", tmp_path / "live/tree"
+    put(repo, "gone"); put(live, "gone")
+    put(repo, "stay"); put(live, "stay")
+    with open_directory(engine, preview=False) as session:
+        state_root = session._context.tracked_state.state_root
+        key = next(iter(session._root_inputs.values()))[0].repo.config.state_key
+
+    def stored(child: str):
+        with SyncBaseStore.open(state_root, key, read_only=True) as store:
+            return store.read(f"main:app.tree/{child}".encode())
+
+    assert stored("gone") is not None
+
+    # Remove 'gone' on live and converge use-live so 'gone' becomes absent on both sides.
+    (live / "gone").unlink()
+    with open_directory(engine, preview=False) as session:
+        gone_row = next(r for r in session.view.rows if r.row_id == "main:app.tree/gone")
+        command(session, SetResolutionIntent, gone_row.row_id, "use-live")
+        command(session, SetApproval, gone_row.row_id, True)
+        assert session.execute().result.units[0].status == "converged"
+    assert stored("gone") is not None
+
+    # Next complete real census: 'stay' warns, yet 'gone's obsolete Base is still reclaimed.
+    with open_directory(engine, preview=False) as session:
+        stay_row = next(r for r in session.view.rows if r.row_id == "main:app.tree/stay")
+        assert any(
+            d.code == "projection-warning" and d.message == "sibling comparison note"
+            for d in row_diagnostics(stay_row)
+        )
+        session.execute()
+    assert stored("gone") is None
+
+
 @pytest.mark.parametrize("blocker", ["ignored/child", "node/child"])
 def test_unmanaged_blockers_are_typed_and_never_mutated(tmp_path, monkeypatch, blocker):
     engine = directory_engine(tmp_path, monkeypatch, policy="push-only", extra='[targets.tree.ignore]\npatterns = ["' + blocker + '"]')

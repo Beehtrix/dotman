@@ -964,7 +964,7 @@ def test_materialization_keeps_deck_responsive_and_gates_actions(tmp_path, monke
             seen.append(context.get())
             ready.set()
             assert release.wait(2), "deck event loop blocked during Capture"
-            return FilePresent(b"live")
+            return FilePresent(b"live"), ()
         monkeypatch.setattr(session, "_capture", capture)
         app = SyncDeckApp(CommandDeck(session, use_color=False))
 
@@ -1031,7 +1031,7 @@ def test_press_dropped_while_busy_cannot_toggle_on_a_later_release(tmp_path, mon
         def capture(observation):
             ready.set()
             assert release.wait(2)
-            return FilePresent(b"live")
+            return FilePresent(b"live"), ()
         monkeypatch.setattr(session, "_capture", capture)
         app = SyncDeckApp(CommandDeck(session, use_color=False))
 
@@ -1073,7 +1073,7 @@ def test_abort_waits_for_materialization_before_terminalizing_and_stops_batch(tm
             captures.append(observation.identity.canonical)
             ready.set()
             assert release.wait(2)
-            return FilePresent(b"live")
+            return FilePresent(b"live"), ()
         monkeypatch.setattr(session, "_capture", capture)
         app = SyncDeckApp(CommandDeck(session, use_color=False))
 

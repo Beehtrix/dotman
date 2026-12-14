@@ -134,7 +134,7 @@ def test_optional_forward_check_failure_does_not_block_repository_work(tmp_path,
         assert result.units[0].status == 'converged'
         assert not result.units[0].acknowledged
         if render == 'exit 9':
-            assert row.proposal.checkpoint_warnings
+            assert row.proposal.warnings
             assert all(d.severity == 'warning' for d in result.units[0].diagnostics)
     assert (tmp_path / 'repo/packages/app/unit').read_bytes() == b'live'
     with open_session(engine) as later:

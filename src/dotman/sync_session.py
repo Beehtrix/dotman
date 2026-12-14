@@ -31,7 +31,7 @@ from dotman.sync_base_lifecycle import (
     BaseUnit, FrozenBaseUnit, SyncBaseLifecycle,
 )
 from dotman.operation_lock import OperationBusy, OperationLock, OperationLockError
-from dotman.sync_observation import Diagnostic, Observation, observe_scope, _resolve_inputs
+from dotman.sync_observation import PROJECTION_WARNING, Diagnostic, Observation, observe_scope, projection_warnings, _resolve_inputs
 from dotman.sync_publication import HookActivation, PublicationResult, PublicationUnit, activates_hooks, execute_publication, prepare_publication, freeze_child_metadata
 from dotman.sync_repository_apply import (
     RepositoryApplyUnit, apply_repository_source, execute_repository_apply, prepare_repository_apply,
@@ -89,7 +89,7 @@ class Proposal:
     generation: int = 0
     additional_changes: tuple[AdditionalEdit, ...] = ()
     checkpoint_qualified: bool = False
-    checkpoint_warnings: tuple[Diagnostic, ...] = ()
+    warnings: tuple[Diagnostic, ...] = ()
     noop: bool = False
     """Approval would change nothing: no writes, and no new Sync Base to record."""
 
@@ -196,6 +196,13 @@ def materialize(
 
 def has_errors(diagnostics: tuple[Diagnostic, ...]) -> bool:
     return any(item.severity == "error" for item in diagnostics)
+
+
+def with_projection_warnings(observation: Observation, proposal: Proposal, texts) -> Proposal:
+    """Add the provider warnings that neither the Observation nor the Proposal shows yet."""
+    shown = {item.message for item in (*observation.diagnostics, *proposal.warnings) if item.code == PROJECTION_WARNING}
+    return replace(proposal, warnings=(
+        *proposal.warnings, *projection_warnings(text for text in texts if text not in shown)))
 
 
 def _primary_sources(resolved_targets) -> PrimarySources:
@@ -632,8 +639,9 @@ class ProposalSession:
         self._root_inputs = {}
         # A comparison Render is already a valid projection of these frozen
         # repository inputs. Reusing it also avoids volatile provider reruns.
+        # Its warnings are already on the Observation, so the cache adds none.
         self._renders = {
-            (unit.identity, unit.repository): unit.comparison_repository
+            (unit.identity, unit.repository): (unit.comparison_repository, ())
             for unit in observations
             if (unit.compare_repo == "render" or unit.effective_policy == "push-only") and unit.comparison_repository is not None
         }
@@ -1055,7 +1063,7 @@ class ProposalSession:
                     diagnostics = (Diagnostic("capture-failed", str(exc)),)
                     approved = False
                 except (ReconciliationConflict, ReconciliationFailed) as exc:
-                    diagnostics = (reconciliation_diagnostic(exc, self._captures.get(row.observation.identity)),)
+                    diagnostics = (reconciliation_diagnostic(exc, self._captured(row.observation)),)
                     approved = False
                 except (ValueError, OSError) as exc:
                     diagnostics = (Diagnostic(exc.code if isinstance(exc, SyncPathError) else "materialization-failed", str(exc)),)
@@ -1187,7 +1195,7 @@ class ProposalSession:
                                   diagnostics=(Diagnostic("interrupted", "Materialization interrupted"),))
                 except (ReconciliationConflict, ReconciliationFailed) as exc:
                     row = replace(row, approved=False, proposal=None, diagnostics=(
-                        reconciliation_diagnostic(exc, self._captures.get(row.observation.identity)),))
+                        reconciliation_diagnostic(exc, self._captured(row.observation)),))
                 except (CaptureError, ValueError, OSError) as exc:
                     code = ("capture-failed" if isinstance(exc, CaptureError) else
                             exc.code if isinstance(exc, SyncPathError) else "materialization-failed")
@@ -1201,39 +1209,54 @@ class ProposalSession:
         return generation
 
     def _materialize_row(self, row: SessionRow) -> Proposal:
+        # Warnings from the projections this Proposal uses. Cached projections
+        # return theirs again, so a rebuilt Proposal keeps them.
+        notes: list[str] = []
+
+        def render(observation: Observation, repository: SyncBasePayload) -> SyncBasePayload:
+            payload, warnings = self._render(observation, repository)
+            notes.extend(warnings)
+            return payload
+
+        def capture(observation: Observation) -> SyncBasePayload:
+            payload, warnings = self._capture(observation)
+            notes.extend(warnings)
+            return payload
+
+        observation = row.observation
         if row.intent != "editor":
-            observation = row.observation
             if observation.effective_policy == "push-only":
-                observation = replace(observation, comparison_repository=self._render(observation, observation.repository))
+                observation = replace(observation, comparison_repository=render(observation, observation.repository))
             proposal = materialize(
-                observation, intent=row.intent, capture=self._capture,
-                render=self._render, merge=self._merge, symlink_authorized=row.symlink_authorized,
+                observation, intent=row.intent, capture=capture,
+                render=render, merge=self._merge, symlink_authorized=row.symlink_authorized,
                 reapply_hooks=self._reapplies(observation),
             )
-            return self._finalize_proposal(observation, replace(
-                proposal, generation=self._next_generation(row.row_id), additional_changes=self._row_additional(row)))
-        repository, generation = self._edited_outcomes[row.row_id]
-        observation = row.observation
-        if self._unresolved_conflict(row, repository):
-            # Blocked like the merge conflict it came from; the saved text stays the
-            # conflict evidence, so the next Editor run resumes from it.
-            raise ReconciliationConflict("Saved edit still contains unresolved conflict blocks", repository)
-        if observation.effective_policy in ("push-only", "both"):
-            live = self._render(observation, repository)
-        elif observation.effective_policy == "push-only-delete":
-            live = Missing()
+            proposal = replace(
+                proposal, generation=self._next_generation(row.row_id), additional_changes=self._row_additional(row))
         else:
-            live = observation.live
-        proposal = materialize(
-            replace(observation, repository=repository, comparison_repository=live),
-            intent="use-repository", capture=self._capture, render=lambda *_: live,
-            symlink_authorized=row.symlink_authorized, reapply_hooks=self._reapplies(observation),
-        )
-        return self._finalize_proposal(observation, replace(
-            proposal, primary_source_change=repository if repository != observation.repository else None,
-            intent="editor", generation=generation, reconciliation="edited repository outcome",
-            additional_changes=self._row_additional(row),
-        ))
+            repository, generation = self._edited_outcomes[row.row_id]
+            if self._unresolved_conflict(row, repository):
+                # Blocked like the merge conflict it came from; the saved text stays the
+                # conflict evidence, so the next Editor run resumes from it.
+                raise ReconciliationConflict("Saved edit still contains unresolved conflict blocks", repository)
+            if observation.effective_policy in ("push-only", "both"):
+                live = render(observation, repository)
+            elif observation.effective_policy == "push-only-delete":
+                live = Missing()
+            else:
+                live = observation.live
+            proposal = materialize(
+                replace(observation, repository=repository, comparison_repository=live),
+                intent="use-repository", capture=capture, render=lambda *_: live,
+                symlink_authorized=row.symlink_authorized, reapply_hooks=self._reapplies(observation),
+            )
+            proposal = replace(
+                proposal, primary_source_change=repository if repository != observation.repository else None,
+                intent="editor", generation=generation, reconciliation="edited repository outcome",
+                additional_changes=self._row_additional(row),
+            )
+        return self._finalize_proposal(observation, with_projection_warnings(observation, proposal, notes))
 
     def _reapplies(self, observation: Observation) -> bool:
         return observation.effective_policy == "both" and activates_hooks(
@@ -1270,7 +1293,7 @@ class ProposalSession:
         present = (FilePresent, DirectoryChildPresent)
         if not isinstance(repository, present):
             return False
-        sources = (row.observation.repository, self._captures.get(row.observation.identity))
+        sources = (row.observation.repository, self._captured(row.observation))
         return bool(unresolved_conflict_blocks(
             repository.content, known_sources=tuple(source.content for source in sources if isinstance(source, present)),
         ))
@@ -1364,7 +1387,7 @@ class ProposalSession:
             self._proposal_generations = prior_generations
         except ReconciliationConflict as exc:
             status = "unresolved-conflict"
-            diagnostics = (reconciliation_diagnostic(exc, self._captures.get(row.observation.identity)),)
+            diagnostics = (reconciliation_diagnostic(exc, self._captured(row.observation)),)
         except EditorCommandFailed as exc:
             status = "command-failed"
             diagnostics = (Diagnostic("editor-command-failed", str(exc)),)
@@ -1416,7 +1439,7 @@ class ProposalSession:
                         status, failures = published[identity]
                         diagnostics += failures
             if observation.state == "drifted" and rows[identity].proposal is not None:
-                diagnostics += rows[identity].proposal.checkpoint_warnings
+                diagnostics += rows[identity].proposal.warnings
             diagnostics += self._checkpoint_warnings.get(identity, ())
             units.append(SyncUnitResult(identity, status, diagnostics,
                                        observation.base.acknowledged or identity in self._acknowledged))
@@ -1522,7 +1545,13 @@ class ProposalSession:
                 step, status, skip_reason=skip_reason, error=outcome.error), 1, 1))
         return outcome, _commit_step_outcome(repo, status, skip_reason=skip_reason, error=outcome.error)
 
-    def _capture(self, observation: Observation) -> SyncBasePayload:
+    def _captured(self, observation: Observation) -> SyncBasePayload | None:
+        """The payload this session already captured for the unit, if any."""
+        entry = self._captures.get(observation.identity)
+        return None if entry is None else entry[0]
+
+    def _capture(self, observation: Observation) -> tuple[SyncBasePayload, tuple[str, ...]]:
+        """The captured repository payload and the warnings its provider runs declared."""
         self.check_cancelled()
         item, metadata = self._resolved_inputs[observation.identity]
         if observation.identity not in self._captures:
@@ -1537,8 +1566,8 @@ class ProposalSession:
                         observation, metadata=metadata, context=item.package_context.context,
                         command_runtime=self._context.projection.command_runtime,
                         reuse_comparison=preimages == self._editor_preimages.get(observation.identity, {}),
-                        validated_render=lambda candidate, outcome: self._renders.__setitem__(
-                            (observation.identity, candidate), outcome),
+                        validated_render=lambda candidate, outcome, warnings: self._renders.__setitem__(
+                            (observation.identity, candidate), (outcome, warnings)),
                     )
             except (KeyboardInterrupt, InterruptedError, CaptureError):
                 raise
@@ -1546,7 +1575,8 @@ class ProposalSession:
                 raise CaptureError(observation.repository_path, str(exc)) from exc
         return self._captures[observation.identity]
 
-    def _render(self, observation: Observation, repository: SyncBasePayload) -> SyncBasePayload:
+    def _render(self, observation: Observation, repository: SyncBasePayload) -> tuple[SyncBasePayload, tuple[str, ...]]:
+        """The rendered live payload and the warnings its provider run declared."""
         self.check_cancelled()
         key = (observation.identity, repository)
         if key not in self._renders:
@@ -1557,17 +1587,18 @@ class ProposalSession:
                     metadata, _ = resources.enter_context(repository_workspace(
                         metadata=metadata, repo_root=item.repo.root, preimages=preimages,
                     ))
-                outcome = project_file_view(
+                projected = project_file_view(
                     self._context.projection.command_runtime, metadata=metadata,
                     context=item.package_context.context,
                     repository=repository.content if isinstance(repository, (FilePresent, DirectoryChildPresent)) else None,
                     live=observation.live.content if isinstance(observation.live, (FilePresent, DirectoryChildPresent)) else None,
                     view="render", repo_side=True, repository_is_proposal=True,
                 )
-            self._renders[key] = Missing() if outcome is None else (
+            outcome = projected.content
+            self._renders[key] = (Missing() if outcome is None else (
                 DirectoryChildPresent(outcome, repository.executable)
                 if isinstance(repository, DirectoryChildPresent) else FilePresent(outcome)
-            )
+            ), projected.warnings)
         return self._renders[key]
 
     def _merge(self, observation: Observation, captured: SyncBasePayload) -> SyncBasePayload:
@@ -1587,13 +1618,14 @@ class ProposalSession:
         if self.operation in ("sync", "push") and observation.effective_policy in ("push-only", "both"):
             return replace(proposal, checkpoint_qualified=True)
         try:
-            rendered = self._render(observation, proposal.repository)
+            rendered, warnings = self._render(observation, proposal.repository)
         except (KeyboardInterrupt, InterruptedError):
             raise
         except (ValueError, OSError) as exc:
-            return replace(proposal, checkpoint_warnings=(Diagnostic(
-                "base-validation-failed", str(exc), severity="warning"),))
-        return replace(proposal, checkpoint_qualified=rendered == observation.live)
+            return replace(proposal, warnings=(*proposal.warnings, Diagnostic(
+                "base-validation-failed", str(exc), severity="warning")))
+        return replace(with_projection_warnings(observation, proposal, warnings),
+                       checkpoint_qualified=rendered == observation.live)
 
     def _finalize_proposal(self, observation: Observation, proposal: Proposal) -> Proposal:
         """Every materialized Proposal settles its checkpoint proof, then whether Approval matters."""
@@ -1713,10 +1745,13 @@ class ProposalSession:
         return units, diagnostics, steps
 
     def _reclaim_obsolete_bases(self, stores: Callable[[str], SyncBaseStore]) -> tuple[Diagnostic, ...]:
-        # Any unincluded or diagnosed row withholds its whole directory's proof.
+        # Any unincluded drift or diagnosed row withholds its whole directory's
+        # proof. A provider's warning is a note about its output, not a gap in the
+        # evidence; an in-sync unit gets a never-included row just to show one.
         withheld = {
             replace(row.observation.identity, child_path=None) for row in self.view.rows
-            if isinstance(row, SessionRow) and (not row.included or row.observation.diagnostics or row.diagnostics)
+            if isinstance(row, SessionRow) and (row.kind == "drift" and not row.included or row.diagnostics or any(
+                item.code != PROJECTION_WARNING for item in row.observation.diagnostics))
         }
         keys_by_store = {}
         for identity, state_key, key in self._obsolete_bases:

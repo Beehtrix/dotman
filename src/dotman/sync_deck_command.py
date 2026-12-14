@@ -46,7 +46,7 @@ def row_diagnostics(row):
         return ()
     return row.diagnostics if isinstance(row, AuxiliaryRow) else (
         *row.observation.diagnostics, *row.diagnostics,
-        *(row.proposal.checkpoint_warnings if row.proposal else ()),
+        *(row.proposal.warnings if row.proposal else ()),
     )
 
 
@@ -257,7 +257,10 @@ class SyncDeckCommandRunner:
                             if not deck_review:
                                 self._print_planning_skips(
                                     guard_skip_summaries(row for row in session.view.rows if isinstance(row, AuxiliaryRow)),
-                                    no_base_skip_summaries(args, session.view.rows))
+                                    no_base_skip_summaries(args, session.view.rows),
+                                    {row.row_id: [{"message": item.message, "severity": item.severity}
+                                                  for item in row_diagnostics(row)]
+                                     for row in session.view.rows})
                     dispatched = session.execute()
                 if isinstance(dispatched, CommandRejected):
                     self._emit(args, session, None, diagnostic={
@@ -278,16 +281,27 @@ class SyncDeckCommandRunner:
             print(f"  [{render_sync_term('skipped', use_color=self._use_color)}] {row} ({terminal_safe_line(stale.message)})")
             print(f"      stale tracked row; remove it with: {stale_row_untrack_command(binding)}")
 
-    def _print_planning_skips(self, guard_skips, no_base_skips) -> None:
+    def _print_planning_skips(self, guard_skips, no_base_skips, unit_diagnostics) -> None:
         for skip in guard_skips:
             label = guard_skip_label(skip["identity"], skip["direction"], skip["path_rule"], use_color=False)
             reason = f": {terminal_safe_line(skip['reason'])}" if skip["reason"] else ""
             print(f"  {dim_when(f'[skipped] {label}', use_color=self._use_color)}")
             print(f"      {dim_when(f'Guard skipped{reason}', use_color=self._use_color)}")
-        # Unlike Guard skips these need action, so they stay undimmed.
+        # Unlike Guard skips these need action, so they stay undimmed. The skip is the
+        # unit's only entry, so it also carries the unit's diagnostics.
         for skip in no_base_skips:
             print(f"  [{render_sync_term('skipped', use_color=self._use_color)}] {skip['identity']} (no Base)")
             print(f"      {NO_BASE_SKIP_HINT}")
+            for line in self._diagnostic_lines(unit_diagnostics.get(skip["identity"], ())):
+                print(f"      {line}")
+
+    def _diagnostic_lines(self, diagnostics) -> list[str]:
+        # Warnings carry their term, as in the Deck, so a note never reads as a failure.
+        return [
+            f"{render_sync_term('warning', use_color=self._use_color)}: {terminal_safe_text(item['message'])}"
+            if item.get("severity") == "warning" else terminal_safe_text(item["message"])
+            for item in diagnostics
+        ]
 
     def _print_header(self, args) -> None:
         print(f":: {self.operation.title()}" + (" preview" if args.dry_run else ""), flush=True)
@@ -325,7 +339,7 @@ class SyncDeckCommandRunner:
                 return None
             # A no-op offers no Approval, so "unselected" would misreport a user choice.
             lead = outcome if selected or diagnostics or outcome == "noop" else "unselected"
-            messages = [terminal_safe_text(item["message"]) for item in diagnostics if item["message"] not in timeline_errors]
+            messages = self._diagnostic_lines(item for item in diagnostics if item["message"] not in timeline_errors)
             if recap and not messages and outcome == "skipped":
                 skipped_count += 1
                 return None
@@ -396,7 +410,8 @@ class SyncDeckCommandRunner:
             # the error explains that row, and any other falls back to the stderr warning.
             if session is not None:
                 self._print_stale_rows()
-            self._print_planning_skips(payload["guard_skips"], payload["no_base_skips"])
+            self._print_planning_skips(payload["guard_skips"], payload["no_base_skips"],
+                                       {unit["identity"]: unit["diagnostics"] for unit in payload["sync_units"]})
         summary = payload["summary"]
         stats = summary_stats(
             (("approved", summary["approved_units"]), ("repos", summary["repository_changes"])),
@@ -546,7 +561,7 @@ def sync_document(args, session, result, *, diagnostic=None) -> dict:
         outcome = outcomes.get(identity)
         unit_diagnostics = outcome.diagnostics if outcome else (
             *observation.diagnostics, *(row.diagnostics if row else ()),
-            *(proposal.checkpoint_warnings if proposal else ()),
+            *(proposal.warnings if proposal else ()),
         )
         # Clean in-sync units have nothing to approve; listing them buries actionable
         # units and bloats output on large scopes, so only their count is reported.
