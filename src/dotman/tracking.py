@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -81,6 +82,15 @@ class TrackedPackagesFileError(ValueError):
 
 class UnreadableTrackedPackagesFileError(TrackedPackagesFileError):
     """The file may exist but cannot be read, e.g. its folder cannot be entered."""
+
+
+class RepoFoldersListError(ValueError):
+    """dotman's state `repos/` folder cannot be listed: a runtime failure (exit 1)."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        self.path = path
+        self.detail = detail
+        super().__init__(f"repo folders '{path}' {detail}")
 
 
 class PersistedTrackedPackageEntryResolutionError(ValueError):
@@ -328,7 +338,7 @@ def tracked_packages_file_path(state_dir: Path) -> Path:
 def read_tracked_packages_file(state_path: Path) -> list[TrackedPackageEntry]:
     try:
         payload = load_toml_file(state_path, context="tracked packages file")
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         return []
     except OSError as exc:
         # Not absence: reading nothing would make every tracked package look untracked.
@@ -829,7 +839,6 @@ def write_tracked_package_entries(
 
 
 def write_tracked_package_entries_file(state_dir: Path, bindings: list[FullSpecSelector]) -> None:
-    state_dir.mkdir(parents=True, exist_ok=True)
     state_path = tracked_packages_file_path(state_dir)
     tracked_packages = sorted(
         [
@@ -845,7 +854,11 @@ def write_tracked_package_entries_file(state_dir: Path, bindings: list[FullSpecS
             {"repo": entry.repo, "package_id": entry.package_id, "profile": entry.profile}
             for entry in tracked_packages
         ]
-    write_text_atomic(state_path, dump_toml_text(state))
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(state_path, dump_toml_text(state))
+    except OSError as exc:
+        raise TrackedPackagesFileError(state_path, f"cannot be written: {exc.strerror or exc}") from exc
     log = _SKIPPED_ENTRIES.get()
     if log is not None:
         log.written_rows[state_dir] = list(bindings)
@@ -1033,17 +1046,21 @@ def orphan_persisted_tracked_package_entry_records(
     context: TrackedStateContext,
 ) -> list[PersistedTrackedPackageEntryRecord]:
     repos_state_root = context.state_root / "repos"
-    if not repos_state_root.exists():
+    try:
+        # DirEntry.is_dir raises on a permission error where Path.is_dir reads it as
+        # "not a folder" from Python 3.14 on, which would skip that folder's entries.
+        with os.scandir(repos_state_root) as entries:
+            state_dirs = sorted(Path(entry.path) for entry in entries if entry.is_dir())
+    except FileNotFoundError:
         return []
+    except OSError as exc:
+        raise RepoFoldersListError(repos_state_root, f"cannot be listed: {exc.strerror or exc}") from exc
     configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
     orphan_records: list[PersistedTrackedPackageEntryRecord] = []
-    for state_dir in sorted(path for path in repos_state_root.iterdir() if path.is_dir()):
+    for state_dir in state_dirs:
         if state_dir.name in configured_state_keys:
             continue
-        state_path = tracked_packages_file_path(state_dir)
-        if not state_path.exists():
-            continue
-        for binding in read_tracked_package_entries_file(state_path):
+        for binding in read_tracked_package_entries_file(tracked_packages_file_path(state_dir)):
             orphan_records.append(
                 PersistedTrackedPackageEntryRecord(
                     state_key=state_dir.name,

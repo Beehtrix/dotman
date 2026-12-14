@@ -13,6 +13,7 @@ from dotman.models import FullSpecSelector, TrackedPackageEntryIssue
 from dotman.prune import PruneError, orphan_local_override_folders, orphan_state_folders
 from dotman.repository import Repository
 from dotman.tracking import (
+    TRACKED_PACKAGES_FILE_NAME,
     TrackedPackagesFileError,
     TrackedStateContext,
     UnreadableTrackedPackagesFileError,
@@ -349,10 +350,10 @@ def _read_configured_package_entries_for_doctor(
 def _collect_orphan_package_entry_issues(
     context: TrackedStateContext,
 ) -> tuple[list[TrackedPackageEntryIssue], list[DoctorCheck]]:
-    # A folder this cannot list or enter is skipped: the orphan folder check
-    # reports it as `cannot list repo folders`, and a crash here would hide that.
-    # The os.path checks read a path they cannot stat as absent; pathlib's raise
-    # on permission errors before Python 3.14.
+    # A folder this cannot list is skipped: the orphan folder check reports it as
+    # `cannot list repo folders`, and a crash here would hide that. os.path.isdir
+    # reads a path it cannot stat as no folder; Path.is_dir raises on a
+    # permission error before Python 3.14.
     try:
         entries = sorted(context.state_root.joinpath("repos").iterdir())
     except OSError:
@@ -364,9 +365,13 @@ def _collect_orphan_package_entry_issues(
     for state_dir in (path for path in entries if os.path.isdir(path)):
         if state_dir.name in configured_state_keys:
             continue
-        state_path = state_dir / "tracked-packages.toml"
-        if not os.path.exists(state_path):
+        try:
+            if TRACKED_PACKAGES_FILE_NAME not in os.listdir(state_dir):
+                continue
+        except OSError:
             continue
+        # A file listed but unreadable (no permission, a link loop) is reported below.
+        state_path = state_dir / TRACKED_PACKAGES_FILE_NAME
         try:
             bindings = read_tracked_package_entries_file(state_path)
         except UnreadableTrackedPackagesFileError as exc:
