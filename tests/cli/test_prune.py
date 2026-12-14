@@ -8,6 +8,7 @@ JSON: {"operation": "prune", "mode": "dry-run" | "execute", "folders": [str],
        "sync_bases": [{"repo": str, "corrupt": int, "orphaned": int}]}
 """
 
+import errno
 import json
 import os
 import shutil
@@ -631,7 +632,6 @@ def test_an_unlistable_state_folder_fails_prune_without_a_traceback(tmp_path, mo
 
 
 @requires_permissions
-@pytest.mark.xfail(reason="#384: older doctor checks crash on an unreadable state folder first", raises=PermissionError, strict=True)
 @pytest.mark.parametrize("unreadable", ["repos", "candidate"])
 def test_doctor_reports_an_unlistable_state_folder_as_a_failed_check(tmp_path, monkeypatch, unreadable):
     engine = fixture_engine(tmp_path, monkeypatch)
@@ -645,6 +645,7 @@ def test_doctor_reports_an_unlistable_state_folder_as_a_failed_check(tmp_path, m
 
     assert checks["orphan_folders"].status == "failed"
     assert "cannot list repo folders" in checks["orphan_folders"].detail
+    assert "orphan_tracked_packages_file" not in checks
 
 
 @pytest.mark.parametrize("value", ["", "rel"])
@@ -674,3 +675,402 @@ def test_doctor_reports_an_unreadable_orphan_local_override_folder_without_readi
         gone.chmod(0o700)
 
     assert set(checks) == {("orphan_local_override_dir", gone)}
+
+
+@requires_permissions
+def test_doctor_reports_unreadable_state_repos_as_failed_checks(tmp_path, monkeypatch, capsys):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    tracked_file = main_state / "tracked-packages.toml"
+    state_repos().chmod(0o000)
+    try:
+        code = run(engine, "doctor", json_output=True)
+    finally:
+        state_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    repo_checks = {
+        check["key"]: check
+        for check in payload["checks"]
+        if check["repo_name"] == "main" and check["key"] in ("state_dir", "tracked_packages_file")
+    }
+    assert set(repo_checks) == {"state_dir", "tracked_packages_file"}
+    assert repo_checks["state_dir"]["status"] == "failed"
+    assert repo_checks["state_dir"]["path"] == str(main_state)
+    assert repo_checks["state_dir"]["detail"].startswith("state path cannot be checked:")
+    assert repo_checks["tracked_packages_file"]["status"] == "failed"
+    assert repo_checks["tracked_packages_file"]["path"] == str(tracked_file)
+    assert repo_checks["tracked_packages_file"]["detail"].startswith("tracked packages file cannot be read:")
+
+
+@requires_permissions
+@pytest.mark.parametrize(
+    "argv",
+    [("list", "tracked"), ("--no-confirm", "push", "--dry-run")],
+    ids=["list-tracked", "push-dry-run"],
+)
+def test_commands_reading_tracked_packages_fail_cleanly_when_state_repos_is_unreadable(
+    tmp_path, monkeypatch, capsys, argv
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    tracked_file = state_repos() / "main" / "tracked-packages.toml"
+    state_repos().chmod(0o000)
+    try:
+        code = run(engine, *argv)
+    finally:
+        state_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(tracked_file) in captured.err
+    assert "cannot be read:" in captured.err
+    if argv == ("list", "tracked"):
+        assert captured.out == ""
+
+
+@requires_permissions
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("doctor",)], ids=["list-tracked", "doctor"])
+def test_repo_commands_fail_cleanly_when_local_override_folder_is_unreadable(
+    tmp_path, monkeypatch, capsys, argv
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    local_override = make_dir(config_repos() / "main", "local.toml") / "local.toml"
+    local_override.write_text('[vars]\nmarker = "present"\n', encoding="utf-8")
+    config_repos().chmod(0o000)
+    try:
+        code = run(engine, *argv)
+    finally:
+        config_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert "Traceback" not in captured.err
+    assert str(local_override) in captured.err
+    assert "cannot be read:" in captured.err
+
+
+@requires_permissions
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("untrack", "main:app")], ids=["list-tracked", "untrack"])
+@pytest.mark.parametrize("unreadable", ["repos", "orphan"])
+def test_tracking_commands_fail_cleanly_when_state_repos_or_orphan_folder_is_unreadable(
+    tmp_path, monkeypatch, capsys, argv, unreadable
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    orphan = state_dir("oldkey", "tracked-packages.toml")
+    if unreadable == "repos":
+        locked, mode = state_repos(), 0o100
+        expected_path, expected_phrase = state_repos(), "cannot be listed:"
+    else:
+        locked, mode = orphan, 0o000
+        expected_path, expected_phrase = orphan / "tracked-packages.toml", "cannot be read:"
+    locked.chmod(mode)
+    try:
+        code = run(engine, *argv)
+    finally:
+        locked.chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(expected_path) in captured.err
+    assert expected_phrase in captured.err
+
+
+@requires_permissions
+def test_track_fails_cleanly_when_state_repos_is_not_writable(tmp_path, monkeypatch, capsys):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    shutil.rmtree(main_state)
+    state_repos().chmod(0o500)
+    try:
+        code = run(engine, "track", "main:app")
+    finally:
+        state_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(main_state / "tracked-packages.toml") in captured.err
+    assert "cannot be written:" in captured.err
+
+
+@requires_permissions
+def test_edit_local_fails_cleanly_when_config_repos_is_unreadable(tmp_path, monkeypatch, capsys):
+    import dotman.cli_interaction as cli_interaction
+    from dotman.command_runtime import MemoryCommandRuntime
+
+    engine = fixture_engine(tmp_path, monkeypatch)
+    config_repos().mkdir(parents=True, exist_ok=True)
+    local_override = config_repos() / "main" / "local.toml"
+    monkeypatch.setenv("EDITOR", "nvim")
+    monkeypatch.setattr(cli_interaction, "current_command_runtime", lambda: MemoryCommandRuntime([]))
+    config_repos().chmod(0o000)
+    try:
+        code = run(engine, "edit", "local", "main")
+    finally:
+        config_repos().chmod(0o700)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(local_override) in captured.err
+    assert "folder cannot be created:" in captured.err
+
+
+def test_edit_local_fails_cleanly_when_config_repo_folder_is_a_regular_file(tmp_path, monkeypatch, capsys):
+    import dotman.cli_interaction as cli_interaction
+    from dotman.command_runtime import MemoryCommandRuntime
+
+    engine = fixture_engine(tmp_path, monkeypatch)
+    config_repos().mkdir(parents=True, exist_ok=True)
+    main_config = config_repos() / "main"
+    main_config.write_text("not a directory\n", encoding="utf-8")
+    local_override = main_config / "local.toml"
+    monkeypatch.setenv("EDITOR", "nvim")
+    monkeypatch.setattr(cli_interaction, "current_command_runtime", lambda: MemoryCommandRuntime([]))
+
+    code = run(engine, "edit", "local", "main")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert "LocalOverrideError" in captured.err
+    assert str(local_override) in captured.err
+    assert "folder cannot be created:" in captured.err
+
+
+def test_tracked_packages_path_as_directory_fails_cleanly_without_breaking_prune(tmp_path, monkeypatch, capsys):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    tracked_file = state_repos() / "main" / "tracked-packages.toml"
+    tracked_file.unlink()
+    tracked_file.mkdir()
+
+    list_code = run(engine, "list", "tracked")
+    list_captured = capsys.readouterr()
+    assert list_code == 1
+    assert "Traceback" not in list_captured.err
+    assert str(tracked_file) in list_captured.err
+    assert "cannot be read:" in list_captured.err
+
+    doctor_code = run(engine, "doctor", json_output=True)
+    doctor_captured = capsys.readouterr()
+    assert doctor_code == 1
+    assert "Traceback" not in doctor_captured.err
+    doctor_payload = json.loads(doctor_captured.out)
+    assert doctor_payload["ok"] is False
+    tracked_check = next(
+        check
+        for check in doctor_payload["checks"]
+        if check["repo_name"] == "main" and check["key"] == "tracked_packages_file"
+    )
+    assert tracked_check["status"] == "failed"
+    assert tracked_check["path"] == str(tracked_file)
+    assert tracked_check["detail"].startswith("tracked packages file cannot be read:")
+
+    prune_code, prune_payload = run_json(engine, capsys, "prune", "--dry-run")
+    assert prune_code == 0
+    assert prune_payload["operation"] == "prune"
+
+
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("doctor",)], ids=["list-tracked", "doctor"])
+def test_local_override_path_as_directory_fails_cleanly(tmp_path, monkeypatch, capsys, argv):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    local_override = config_repos() / "main" / "local.toml"
+    local_override.mkdir(parents=True)
+
+    code = run(engine, *argv)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(local_override) in captured.err
+    assert "cannot be read:" in captured.err
+
+
+def test_configured_state_folder_as_regular_file_fails_list_tracked(tmp_path, monkeypatch, capsys):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    shutil.rmtree(main_state)
+    main_state.write_text("not a directory\n", encoding="utf-8")
+
+    code = run(engine, "list", "tracked")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(main_state / "tracked-packages.toml") in captured.err
+    assert "cannot be read:" in captured.err
+
+
+@pytest.mark.parametrize("argv", [("list", "tracked"), ("doctor",)], ids=["list-tracked", "doctor"])
+def test_local_override_folder_as_regular_file_fails_cleanly(tmp_path, monkeypatch, capsys, argv):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    config_repos().mkdir(parents=True, exist_ok=True)
+    main_config = config_repos() / "main"
+    main_config.write_text("not a directory\n", encoding="utf-8")
+
+    code = run(engine, *argv)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert str(main_config / "local.toml") in captured.err
+    assert "cannot be read:" in captured.err
+
+
+def test_doctor_reports_self_loop_orphan_tracked_packages_file_as_failed_check(tmp_path, monkeypatch):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    orphan = state_dir("oldkey")
+    loop = orphan / "tracked-packages.toml"
+    loop.symlink_to(loop.name)
+
+    checks = checks_of(engine, "orphan_tracked_packages_file")
+    assert set(checks) == {("orphan_tracked_packages_file", loop)}
+    check = checks[("orphan_tracked_packages_file", loop)]
+    assert check.status == "failed"
+    assert "cannot be read:" in check.detail
+
+
+@pytest.mark.parametrize("kind", ["config", "state"])
+def test_link_loop_at_repo_folder_fails_cleanly(tmp_path, monkeypatch, capsys, kind):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    if kind == "config":
+        base = config_repos()
+        base.mkdir(parents=True, exist_ok=True)
+        expected_filename = "local.toml"
+    else:
+        base = state_repos()
+        shutil.rmtree(base / "main")
+        expected_filename = "tracked-packages.toml"
+    (base / "main").symlink_to("loop")
+    (base / "loop").symlink_to("main")
+
+    code = run(engine, "list", "tracked")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.err
+    assert "RuntimeError" not in captured.err
+    assert str(base / "main" / expected_filename) in captured.err
+    assert "cannot be read:" in captured.err
+
+    if kind == "state":
+        doctor_code = run(engine, "doctor", json_output=True)
+        doctor_captured = capsys.readouterr()
+        assert doctor_code == 1
+        assert "Traceback" not in doctor_captured.err
+        payload = json.loads(doctor_captured.out)
+        assert payload["ok"] is False
+        repo_checks = {
+            check["key"]: check
+            for check in payload["checks"]
+            if check["repo_name"] == "main" and check["key"] in ("state_dir", "tracked_packages_file")
+        }
+        assert set(repo_checks) == {"state_dir", "tracked_packages_file"}
+        state_check = repo_checks["state_dir"]
+        assert state_check["status"] == "failed"
+        assert state_check["path"] == str(base / "main")
+        assert state_check["detail"].startswith("state path cannot be checked:")
+        assert os.strerror(errno.ELOOP) in state_check["detail"]
+        assert state_check["hint"] == (
+            f"Fix the filesystem path or permissions of {base / 'main'} and the folders above it."
+        )
+        tracked_check = repo_checks["tracked_packages_file"]
+        assert tracked_check["status"] == "failed"
+        assert tracked_check["path"] == str(base / "main" / expected_filename)
+        assert tracked_check["detail"].startswith("tracked packages file cannot be read:")
+
+
+@pytest.mark.parametrize("link_kind", ["self_loop", "real_folder"])
+def test_unconfigured_links_in_state_repos_are_skipped_across_commands(tmp_path, monkeypatch, capsys, link_kind):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    link = state_repos() / "old"
+    if link_kind == "self_loop":
+        link.symlink_to("old")
+    else:
+        external = tmp_path / "external_orphan"
+        external.mkdir()
+        (external / "tracked-packages.toml").write_text(
+            "\n".join(
+                [
+                    "schema_version = 1",
+                    "",
+                    "[[packages]]",
+                    'repo = "removed"',
+                    'package_id = "ghost"',
+                    'profile = "default"',
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        link.symlink_to(external, target_is_directory=True)
+
+    list_code, list_payload = run_json(engine, capsys, "list", "tracked")
+    assert list_code == 0
+    assert [pkg["package_id"] for pkg in list_payload["packages"]] == ["app"]
+    assert list_payload["invalid_package_entries"] == []
+
+    doctor_code, doctor_payload = run_json(engine, capsys, "doctor")
+    assert doctor_code == 0
+    assert doctor_payload["ok"] is True
+    assert [c for c in doctor_payload["checks"] if "orphan" in c["key"] and c["status"] != "ok"] == []
+
+    untrack_code = run(engine, "untrack", "main:app")
+    untrack_captured = capsys.readouterr()
+    assert untrack_code == 0
+    assert "Traceback" not in untrack_captured.err
+
+
+@requires_permissions
+def test_unconfigured_link_to_unreadable_folder_in_state_repos_is_skipped_across_commands(
+    tmp_path, monkeypatch, capsys
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    external = make_dir(tmp_path / "external_locked", "tracked-packages.toml")
+    (state_repos() / "old").symlink_to(external, target_is_directory=True)
+    external.chmod(0o000)
+    try:
+        list_code, list_payload = run_json(engine, capsys, "list", "tracked")
+        doctor_code, doctor_payload = run_json(engine, capsys, "doctor")
+        untrack_code = run(engine, "untrack", "main:app")
+        untrack_captured = capsys.readouterr()
+    finally:
+        external.chmod(0o700)
+
+    assert list_code == 0
+    assert [pkg["package_id"] for pkg in list_payload["packages"]] == ["app"]
+    assert list_payload["invalid_package_entries"] == []
+    assert doctor_code == 0
+    assert doctor_payload["ok"] is True
+    assert [c for c in doctor_payload["checks"] if "orphan" in c["key"] and c["status"] != "ok"] == []
+    assert untrack_code == 0
+    assert "Traceback" not in untrack_captured.err
+
+
+@pytest.mark.parametrize("remove", ["state_dir", "tracked_file"])
+def test_missing_state_folder_or_tracked_file_still_means_not_written_yet(
+    tmp_path, monkeypatch, capsys, remove
+):
+    engine = fixture_engine(tmp_path, monkeypatch)
+    main_state = state_repos() / "main"
+    if remove == "state_dir":
+        shutil.rmtree(main_state)
+    else:
+        (main_state / "tracked-packages.toml").unlink()
+
+    doctor_code, doctor_payload = run_json(engine, capsys, "doctor")
+    assert doctor_code == 0
+    assert doctor_payload["ok"] is True
+    repo_checks = {
+        check["key"]: check
+        for check in doctor_payload["checks"]
+        if check["repo_name"] == "main" and check["key"] in ("state_dir", "tracked_packages_file")
+    }
+    assert repo_checks["state_dir"]["status"] == "ok"
+    assert repo_checks["tracked_packages_file"]["status"] == "ok"
+
+    list_code, list_payload = run_json(engine, capsys, "list", "tracked")
+    assert list_code == 0
+    assert list_payload["packages"] == []

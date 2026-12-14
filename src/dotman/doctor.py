@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,10 +13,14 @@ from dotman.models import FullSpecSelector, TrackedPackageEntryIssue
 from dotman.prune import PruneError, orphan_local_override_folders, orphan_state_folders
 from dotman.repository import Repository
 from dotman.tracking import (
+    TRACKED_PACKAGES_FILE_NAME,
+    RepoFoldersListError,
     TrackedPackagesFileError,
     TrackedStateContext,
+    UnreadableTrackedPackagesFileError,
     get_repository,
     list_invalid_explicit_package_entries,
+    orphan_state_dirs,
     read_tracked_package_entries_file,
     sorted_tracked_package_entry_issues,
 )
@@ -257,7 +263,24 @@ def _doctor_repo_checks(repo: Any) -> list[DoctorCheck]:
         )
 
     state_dir = repo.config.state_path
-    if state_dir.exists() and not state_dir.is_dir():
+    try:
+        # A missing state path is fine: dotman creates it on its first write.
+        state_is_dir = stat.S_ISDIR(state_dir.stat().st_mode)
+    except FileNotFoundError:
+        state_is_dir = True
+    except OSError as exc:
+        checks.append(
+            DoctorCheck(
+                key="state_dir",
+                status="failed",
+                detail=f"state path cannot be checked: {exc.strerror or exc}",
+                path=state_dir,
+                repo_name=repo.config.name,
+                hint=f"Fix the filesystem path or permissions of {state_dir} and the folders above it.",
+            )
+        )
+        return checks
+    if not state_is_dir:
         checks.append(
             DoctorCheck(
                 key="state_dir",
@@ -288,6 +311,17 @@ def _read_configured_package_entries_for_doctor(
     state_path = repo.config.state_path / "tracked-packages.toml"
     try:
         bindings = read_tracked_package_entries_file(state_path)
+    except UnreadableTrackedPackagesFileError as exc:
+        return None, [
+            DoctorCheck(
+                key="tracked_packages_file",
+                status="failed",
+                detail=f"tracked packages file {exc.detail}",
+                path=state_path,
+                repo_name=repo.config.name,
+                hint="Fix the filesystem path or remove the broken tracked-packages.toml file.",
+            )
+        ]
     except TrackedPackagesFileError as exc:
         return None, [
             DoctorCheck(
@@ -297,17 +331,6 @@ def _read_configured_package_entries_for_doctor(
                 path=exc.path,
                 repo_name=repo.config.name,
                 hint="Fix or remove the broken tracked-packages.toml file.",
-            )
-        ]
-    except OSError as exc:
-        return None, [
-            DoctorCheck(
-                key="tracked_packages_file",
-                status="failed",
-                detail=f"tracked packages file could not be read: {exc.strerror or exc}",
-                path=state_path,
-                repo_name=repo.config.name,
-                hint="Fix the filesystem path or remove the broken tracked-packages.toml file.",
             )
         ]
 
@@ -329,21 +352,37 @@ def _read_configured_package_entries_for_doctor(
 def _collect_orphan_package_entry_issues(
     context: TrackedStateContext,
 ) -> tuple[list[TrackedPackageEntryIssue], list[DoctorCheck]]:
-    state_root = context.state_root / "repos"
-    if not state_root.exists():
+    # A folder this cannot list is skipped: the orphan folder check reports it as
+    # `cannot list repo folders`, and a crash here would hide that.
+    try:
+        state_dirs = orphan_state_dirs(context)
+    except RepoFoldersListError:
         return [], []
 
-    configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
     orphan_issues: list[TrackedPackageEntryIssue] = []
     checks: list[DoctorCheck] = []
-    for state_dir in sorted(path for path in state_root.iterdir() if path.is_dir()):
-        if state_dir.name in configured_state_keys:
+    for state_dir in state_dirs:
+        try:
+            if TRACKED_PACKAGES_FILE_NAME not in os.listdir(state_dir):
+                continue
+        except OSError:
             continue
-        state_path = state_dir / "tracked-packages.toml"
-        if not state_path.exists():
-            continue
+        # A file listed but unreadable (no permission, a link loop) is reported below.
+        state_path = state_dir / TRACKED_PACKAGES_FILE_NAME
         try:
             bindings = read_tracked_package_entries_file(state_path)
+        except UnreadableTrackedPackagesFileError as exc:
+            checks.append(
+                DoctorCheck(
+                    key="orphan_tracked_packages_file",
+                    status="failed",
+                    detail=f"orphan tracked packages file {exc.detail}",
+                    path=state_path,
+                    repo_name=None,
+                    hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
+                )
+            )
+            continue
         except TrackedPackagesFileError as exc:
             checks.append(
                 DoctorCheck(
@@ -351,18 +390,6 @@ def _collect_orphan_package_entry_issues(
                     status="failed",
                     detail=f"orphan tracked packages file is malformed: {exc.detail}",
                     path=exc.path,
-                    repo_name=None,
-                    hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
-                )
-            )
-            continue
-        except OSError as exc:
-            checks.append(
-                DoctorCheck(
-                    key="orphan_tracked_packages_file",
-                    status="failed",
-                    detail=f"orphan tracked packages file could not be read: {exc.strerror or exc}",
-                    path=state_path,
                     repo_name=None,
                     hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
                 )

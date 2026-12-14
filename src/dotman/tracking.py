@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -77,6 +78,19 @@ class TrackedPackagesFileError(ValueError):
 
     def __str__(self) -> str:
         return f"tracked packages file '{self.path}' {self.detail}"
+
+
+class UnreadableTrackedPackagesFileError(TrackedPackagesFileError):
+    """The file may exist but cannot be read, e.g. its folder cannot be entered."""
+
+
+class RepoFoldersListError(ValueError):
+    """dotman's state `repos/` folder cannot be listed: a runtime failure (exit 1)."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        self.path = path
+        self.detail = detail
+        super().__init__(f"repo folders '{path}' {detail}")
 
 
 class PersistedTrackedPackageEntryResolutionError(ValueError):
@@ -322,10 +336,13 @@ def tracked_packages_file_path(state_dir: Path) -> Path:
     return state_dir / TRACKED_PACKAGES_FILE_NAME
 
 def read_tracked_packages_file(state_path: Path) -> list[TrackedPackageEntry]:
-    if not state_path.exists():
-        return []
     try:
         payload = load_toml_file(state_path, context="tracked packages file")
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        # Not absence: reading nothing would make every tracked package look untracked.
+        raise UnreadableTrackedPackagesFileError(state_path, f"cannot be read: {exc.strerror or exc}") from exc
     except TomlLoadError as exc:
         # dotman wrote this file, so corruption is a runtime failure (exit 1), not
         # the user's TOML to fix like a manifest or config (TomlLoadError, exit 2).
@@ -822,7 +839,6 @@ def write_tracked_package_entries(
 
 
 def write_tracked_package_entries_file(state_dir: Path, bindings: list[FullSpecSelector]) -> None:
-    state_dir.mkdir(parents=True, exist_ok=True)
     state_path = tracked_packages_file_path(state_dir)
     tracked_packages = sorted(
         [
@@ -838,7 +854,11 @@ def write_tracked_package_entries_file(state_dir: Path, bindings: list[FullSpecS
             {"repo": entry.repo, "package_id": entry.package_id, "profile": entry.profile}
             for entry in tracked_packages
         ]
-    write_text_atomic(state_path, dump_toml_text(state))
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(state_path, dump_toml_text(state))
+    except OSError as exc:
+        raise TrackedPackagesFileError(state_path, f"cannot be written: {exc.strerror or exc}") from exc
     log = _SKIPPED_ENTRIES.get()
     if log is not None:
         log.written_rows[state_dir] = list(bindings)
@@ -1022,21 +1042,30 @@ def _invalid_persisted_record(
     )
 
 
+def orphan_state_dirs(context: TrackedStateContext) -> list[Path]:
+    """State folders no configured repo is named for, in name order.
+
+    A link is never one, as in prune: dotman never creates one, and following
+    it could fail on a target outside dotman's state.
+    """
+    repos_state_root = context.state_root / "repos"
+    try:
+        with os.scandir(repos_state_root) as entries:
+            state_dirs = sorted(Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise RepoFoldersListError(repos_state_root, f"cannot be listed: {exc.strerror or exc}") from exc
+    configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
+    return [state_dir for state_dir in state_dirs if state_dir.name not in configured_state_keys]
+
+
 def orphan_persisted_tracked_package_entry_records(
     context: TrackedStateContext,
 ) -> list[PersistedTrackedPackageEntryRecord]:
-    repos_state_root = context.state_root / "repos"
-    if not repos_state_root.exists():
-        return []
-    configured_state_keys = {repo_config.state_key for repo_config in context.config.ordered_repos}
     orphan_records: list[PersistedTrackedPackageEntryRecord] = []
-    for state_dir in sorted(path for path in repos_state_root.iterdir() if path.is_dir()):
-        if state_dir.name in configured_state_keys:
-            continue
-        state_path = tracked_packages_file_path(state_dir)
-        if not state_path.exists():
-            continue
-        for binding in read_tracked_package_entries_file(state_path):
+    for state_dir in orphan_state_dirs(context):
+        for binding in read_tracked_package_entries_file(tracked_packages_file_path(state_dir)):
             orphan_records.append(
                 PersistedTrackedPackageEntryRecord(
                     state_key=state_dir.name,

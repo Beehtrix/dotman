@@ -87,6 +87,15 @@ PACKAGE_MANIFEST_TOP_LEVEL_KEYS = {
 }
 
 
+class LocalOverrideError(ValueError):
+    """A repo's local override cannot be read, or its folder created: a runtime failure (exit 1)."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        self.path = path
+        self.detail = detail
+        super().__init__(f"local override '{path}' {detail}")
+
+
 class MissingExtendsParentError(UsageError):
     """A package extends a parent the repo does not define.
 
@@ -341,9 +350,13 @@ class Repository:
 
     def _load_local_vars(self) -> dict[str, Any]:
         local_path = self.config.local_override_path
-        if not local_path.exists():
+        try:
+            payload = load_toml_file(local_path, context=f"local override for repo '{self.config.name}'")
+        except FileNotFoundError:
             return {}
-        payload = load_toml_file(local_path, context=f"local override for repo '{self.config.name}'")
+        except OSError as exc:
+            # Not absence: skipping the user's vars would render with the wrong values.
+            raise LocalOverrideError(local_path, f"cannot be read: {exc.strerror or exc}") from exc
         unknown_top_level_keys = sorted(key for key in payload if key != "vars")
         if unknown_top_level_keys:
             unknown_text = ", ".join(unknown_top_level_keys)

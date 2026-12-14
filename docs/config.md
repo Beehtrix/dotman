@@ -46,7 +46,7 @@ This reference owns user-level manager configuration. See
 - Dotman should load at most one local override file for a repo.
 - Dotman should attempt local override loading only after the manager config resolves the repo set.
 - A missing local override file is normal and should not produce a warning.
-- A present but unreadable or malformed local override file should fail fast.
+- A local override file that may exist but cannot be read, for example because its folder cannot be entered, should fail the command (exit 1) instead of being skipped, since skipping it would render with the wrong vars. A malformed one should fail fast too.
 - Local override loading should be independent per repo; one repo's local file should not affect another repo.
 - Local override data should participate only in variable resolution.
 - Local override data should not change tracked package identity.

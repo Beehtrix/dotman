@@ -12,6 +12,7 @@ from dotman.add_resolution import AddResolver
 from dotman.config import default_config_path, load_manager_config
 from dotman.edit_resolution import EditResolver
 from dotman.engine import DotmanEngine
+from dotman.repository import LocalOverrideError
 from dotman.interaction import ConfirmationRequest, Interaction
 from dotman.terminal import emit_interrupt_notice
 from dotman.track_resolution import TrackResolver
@@ -98,7 +99,10 @@ class StateCommandRunner:
             if args.edit_command == "local":
                 path = resolver.resolve_local_path(args.repo)
                 if self._runtime.add_editor_available():
-                    path.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                    except OSError as exc:
+                        raise LocalOverrideError(path, f"folder cannot be created: {exc.strerror or exc}") from exc
                 return self._runtime.open_editor_path(
                     path=path,
                     missing_editor_label="Local override path",
