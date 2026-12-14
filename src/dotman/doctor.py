@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from dotman.repository import Repository
 from dotman.tracking import (
     TrackedPackagesFileError,
     TrackedStateContext,
+    UnreadableTrackedPackagesFileError,
     get_repository,
     list_invalid_explicit_package_entries,
     read_tracked_package_entries_file,
@@ -258,7 +260,24 @@ def _doctor_repo_checks(repo: Any) -> list[DoctorCheck]:
         )
 
     state_dir = repo.config.state_path
-    if state_dir.exists() and not state_dir.is_dir():
+    try:
+        # A missing state path is fine: dotman creates it on its first write.
+        state_is_dir = stat.S_ISDIR(state_dir.stat().st_mode)
+    except FileNotFoundError:
+        state_is_dir = True
+    except OSError as exc:
+        checks.append(
+            DoctorCheck(
+                key="state_dir",
+                status="failed",
+                detail=f"state path cannot be checked: {exc.strerror or exc}",
+                path=state_dir,
+                repo_name=repo.config.name,
+                hint=f"Fix the permissions of {state_dir} and the folders above it.",
+            )
+        )
+        return checks
+    if not state_is_dir:
         checks.append(
             DoctorCheck(
                 key="state_dir",
@@ -289,6 +308,17 @@ def _read_configured_package_entries_for_doctor(
     state_path = repo.config.state_path / "tracked-packages.toml"
     try:
         bindings = read_tracked_package_entries_file(state_path)
+    except UnreadableTrackedPackagesFileError as exc:
+        return None, [
+            DoctorCheck(
+                key="tracked_packages_file",
+                status="failed",
+                detail=f"tracked packages file {exc.detail}",
+                path=state_path,
+                repo_name=repo.config.name,
+                hint="Fix the filesystem path or remove the broken tracked-packages.toml file.",
+            )
+        ]
     except TrackedPackagesFileError as exc:
         return None, [
             DoctorCheck(
@@ -298,17 +328,6 @@ def _read_configured_package_entries_for_doctor(
                 path=exc.path,
                 repo_name=repo.config.name,
                 hint="Fix or remove the broken tracked-packages.toml file.",
-            )
-        ]
-    except OSError as exc:
-        return None, [
-            DoctorCheck(
-                key="tracked_packages_file",
-                status="failed",
-                detail=f"tracked packages file could not be read: {exc.strerror or exc}",
-                path=state_path,
-                repo_name=repo.config.name,
-                hint="Fix the filesystem path or remove the broken tracked-packages.toml file.",
             )
         ]
 
@@ -350,6 +369,18 @@ def _collect_orphan_package_entry_issues(
             continue
         try:
             bindings = read_tracked_package_entries_file(state_path)
+        except UnreadableTrackedPackagesFileError as exc:
+            checks.append(
+                DoctorCheck(
+                    key="orphan_tracked_packages_file",
+                    status="failed",
+                    detail=f"orphan tracked packages file {exc.detail}",
+                    path=state_path,
+                    repo_name=None,
+                    hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
+                )
+            )
+            continue
         except TrackedPackagesFileError as exc:
             checks.append(
                 DoctorCheck(
@@ -357,18 +388,6 @@ def _collect_orphan_package_entry_issues(
                     status="failed",
                     detail=f"orphan tracked packages file is malformed: {exc.detail}",
                     path=exc.path,
-                    repo_name=None,
-                    hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
-                )
-            )
-            continue
-        except OSError as exc:
-            checks.append(
-                DoctorCheck(
-                    key="orphan_tracked_packages_file",
-                    status="failed",
-                    detail=f"orphan tracked packages file could not be read: {exc.strerror or exc}",
-                    path=state_path,
                     repo_name=None,
                     hint="Fix or remove this orphan tracked-packages.toml file, or add matching repo config.",
                 )

@@ -79,6 +79,10 @@ class TrackedPackagesFileError(ValueError):
         return f"tracked packages file '{self.path}' {self.detail}"
 
 
+class UnreadableTrackedPackagesFileError(TrackedPackagesFileError):
+    """The file may exist but cannot be read, e.g. its folder cannot be entered."""
+
+
 class PersistedTrackedPackageEntryResolutionError(ValueError):
     def __init__(self, *, reason: str, message: str) -> None:
         self.reason = reason
@@ -322,10 +326,13 @@ def tracked_packages_file_path(state_dir: Path) -> Path:
     return state_dir / TRACKED_PACKAGES_FILE_NAME
 
 def read_tracked_packages_file(state_path: Path) -> list[TrackedPackageEntry]:
-    if not state_path.exists():
-        return []
     try:
         payload = load_toml_file(state_path, context="tracked packages file")
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        # Not absence: reading nothing would make every tracked package look untracked.
+        raise UnreadableTrackedPackagesFileError(state_path, f"cannot be read: {exc.strerror or exc}") from exc
     except TomlLoadError as exc:
         # dotman wrote this file, so corruption is a runtime failure (exit 1), not
         # the user's TOML to fix like a manifest or config (TomlLoadError, exit 2).

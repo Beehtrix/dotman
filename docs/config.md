@@ -36,6 +36,7 @@ This reference owns user-level manager configuration. See
 - Per-repo local overrides are limited to `[vars]` data.
 - Local overrides should not redefine package structure or behavior such as targets, hooks, dependencies, groups, or profiles.
 - Unknown top-level keys in a local override file should fail validation.
+- A missing local override means no overrides. One that exists but cannot be read, for example because its folder is not readable, fails the command (exit 1) instead of being skipped, since skipping it would render with the wrong vars.
 - A missing local override file means that repo has no machine-local overrides.
 - If a repo is renamed in manager config, its local override path should move with the new repo name.
 - A local override or state folder that no configured repo uses, left by removing or renaming a repo or changing its `state_key`, is reported by `dotman doctor`. `dotman prune` deletes orphan state folders ([CLI](cli.md#prune)); move or delete an orphan local override folder yourself, since it holds your own vars.
