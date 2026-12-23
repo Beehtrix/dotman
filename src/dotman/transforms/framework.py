@@ -544,6 +544,14 @@ def write_output_to_path(output_path: Path, output: TransformOutput) -> None:
     # replaced by a regular file, and so differently spelled paths to the same
     # file are recognized as the reused compare file.
     output_path = real_path(output_path)
+    # real_path() leaves a symlink loop in the path; stat() it here, before the
+    # atomic replace, so a loop is reported as an OSError (handled by the CLI)
+    # instead of silently replacing the looping link with a regular file.
+    # A missing output is normal and stat() raises FileNotFoundError for it.
+    try:
+        output_path.stat()
+    except FileNotFoundError:
+        pass
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Reusing the existing compare file is intentional. If that same path is also
